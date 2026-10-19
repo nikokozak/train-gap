@@ -13,7 +13,7 @@ The recorder records evidence, not station labels. You do not mark stations duri
 2) On the platform, tap **Start recording**. The ride screen charts the last minute, one column per second: service, the round trip of each probe, UDP loss, and motion. Motion should rise when the train moves and fall at stops; if it stays flat, the phone records no motion.
 3) Lock the phone and put it away. Recording continues while the phone is locked. The lock screen (and the Dynamic Island) shows that it records, the time, and whether there is service.
 4) Optional: tap **Station** when the doors open, and **Anomaly** when something is unusual, for example the train stops between stations. The buttons are in the app and on the lock screen; they work without unlocking. A mark is a timestamp only. "Station marked" confirms each tap. Station marks help to check the stop detection; anomaly marks are listed in the summary.
-5) When you get off, tap **Stop**, then choose the station where you got off. **Not sure** is a valid answer.
+5) When you get off, tap **Stop**, then choose the station where you got off. **Not sure** is a valid answer. If the ride went wrong (for example, the wrong train), tap **Discard this ride** instead: the recording is deleted.
 
 Before the first ride:
 - Allow location access when the app asks. It keeps the app running while the phone is locked. The app does not save your location. Without it, keep the app open with the screen on.
@@ -21,10 +21,10 @@ Before the first ride:
 
 ## Export from iPhone
 
-In the recorder app:
-1) Record a session
-2) Open **Sessions**
-3) Share the `.ndjson` file (AirDrop / Files / etc.)
+In the recorder app, open **Sessions** and tap a recording. It shows the length, where you got off, and the notes. From there:
+- **Share recording** sends the `.ndjson` file (AirDrop, Files, and so on).
+- **Add note** adds a note to the file, for example "phone in a pocket" or "held at Atlantic Av for 3 min".
+- **Delete recording** deletes the file. The app asks first; this cannot be undone.
 
 ## What’s in the NDJSON
 
@@ -34,7 +34,8 @@ One event per line. `t_ms` is milliseconds since the session started. The clock 
 - `udp_probe`: one second of UDP requests (see below)
 - `motion`: one second of accelerometer readings (20 Hz, milli-g, gravity removed)
 - `mark`: the rider tapped Station (`"kind": "station"`) or Anomaly (`"kind": "anomaly"`). Recordings before 2026-10-14 have no `kind`: a station mark.
-- `session_end`: Stop time, end station (absent for "Not sure"), and a summary
+- `session_end`: Stop time, end station (absent for "Not sure"), the note typed at Finish, and a summary
+- `note`: a note added after the ride, in Sessions. It comes after `session_end`; there can be several.
 
 Recordings from before 2026-10 contain `station_depart`, `station_arrive`, and `undo` markers instead of `motion` and `mark`.
 

@@ -103,6 +103,13 @@ type SessionEnd struct {
 	EndStationName string `json:"end_station_name"`
 }
 
+// Note is a `note` event: a note the rider added after the ride, in the app's Sessions. It comes
+// after session_end. The note typed at Finish is SessionEnd.Note instead.
+type Note struct {
+	AddedAt string `json:"added_at"`
+	Text    string `json:"text"`
+}
+
 // LegacyMarker is a station_depart or station_arrive event. Recorder builds before 2026-10 wrote
 // these instead of motion; the rider tapped them at every station.
 type LegacyMarker struct {
@@ -120,6 +127,7 @@ type Recording struct {
 	UDPProbes     []UDPProbe
 	Marks         []Mark
 	End           SessionEnd
+	Notes         []Note         // Added after the ride, oldest first.
 	LegacyMarkers []LegacyMarker // Undo events are already applied.
 	// Lines that are not JSON, for example the last line of a ride cut off by a crash. They are skipped.
 	DamagedLines int
@@ -180,6 +188,9 @@ func Read(path string) (Recording, error) {
 		case "mark":
 			recording.Marks = append(recording.Marks, Mark{})
 			target = &recording.Marks[len(recording.Marks)-1]
+		case "note":
+			recording.Notes = append(recording.Notes, Note{})
+			target = &recording.Notes[len(recording.Notes)-1]
 		case "station_depart", "station_arrive":
 			recording.LegacyMarkers = append(recording.LegacyMarkers, LegacyMarker{})
 			target = &recording.LegacyMarkers[len(recording.LegacyMarkers)-1]

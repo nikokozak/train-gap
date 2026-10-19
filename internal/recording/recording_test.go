@@ -50,6 +50,7 @@ func TestReadNewRecorderEvents(t *testing.T) {
 		map[string]any{"type": "mark", "t_ms": 85_000},
 		map[string]any{"type": "udp_probe", "t_ms": 1_000, "interval_ms": 200, "rtt_ms": []any{31, nil, 40}},
 		map[string]any{"type": "session_end", "t_ms": 175_000, "ended_at": "2026-10-03T12:03:00Z", "end_station_id": "C", "end_station_name": "Charlie"},
+		map[string]any{"type": "note", "added_at": "2026-10-03T13:00:00Z", "text": "phone in a pocket"},
 	)
 	path := writeRecording(t, events, `{"type":"sample","t_ms":176000,"pro`) // Cut off by a crash.
 
@@ -68,6 +69,9 @@ func TestReadNewRecorderEvents(t *testing.T) {
 	}
 	if probe := recording.UDPProbes[0]; probe.IntervalMS != 200 || len(probe.RTTMS) != 3 || *probe.RTTMS[0] != 31 || probe.RTTMS[1] != nil {
 		t.Fatalf("udp_probe = %+v; want interval 200 and round trips [31, lost, 40]", probe)
+	}
+	if len(recording.Notes) != 1 || recording.Notes[0].Text != "phone in a pocket" {
+		t.Fatalf("notes = %+v; want the one added after the ride", recording.Notes)
 	}
 	if recording.EndMS() != 175_000 {
 		t.Fatalf("EndMS() = %d; want 175000", recording.EndMS())

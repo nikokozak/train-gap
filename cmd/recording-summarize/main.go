@@ -52,6 +52,8 @@ type summary struct {
 	// STUN requests (udp_probe events). Recorder builds from 2026-10-14 send them.
 	UDPProbeServer string `json:"udp_probe_server,omitempty"`
 	udpStats
+	// Notes added in the app's Sessions after the ride. Note above is the one typed at Finish.
+	AddedNotes []string `json:"added_notes,omitempty"`
 }
 
 type stopDetection struct {
@@ -226,6 +228,9 @@ func summarizeFile(path string, settings recording.Settings) (summary, error) {
 		InterfaceCounts:         map[string]int{},
 		HTTPStatusCounts:        map[string]int{},
 		ProbeErrorCounts:        map[string]int{},
+	}
+	for _, note := range ride.Notes {
+		out.AddedNotes = append(out.AddedNotes, note.Text)
 	}
 	if len(out.ProbeURLs) == 0 && start.ProbeURL != "" {
 		out.ProbeURLs = []string{start.ProbeURL}
@@ -430,6 +435,12 @@ func printSummary(s summary) {
 	}
 	if s.Successful != nil {
 		fmt.Printf("  successful: %v\n", *s.Successful)
+	}
+	if s.Note != "" {
+		fmt.Printf("  note: %s\n", s.Note)
+	}
+	for _, note := range s.AddedNotes {
+		fmt.Printf("  note (added later): %s\n", note)
 	}
 	if s.DamagedLines > 0 {
 		fmt.Printf("  damaged lines (skipped): %d\n", s.DamagedLines)

@@ -13,7 +13,8 @@
     { "$ref": "#/$defs/motion" },
     { "$ref": "#/$defs/udp_probe" },
     { "$ref": "#/$defs/mark" },
-    { "$ref": "#/$defs/session_end" }
+    { "$ref": "#/$defs/session_end" },
+    { "$ref": "#/$defs/note" }
   ],
   "$defs": {
     "session_start": {
@@ -229,7 +230,7 @@
         "end_station_id": { "type": "string", "$comment": "Where the rider got off. Absent when the rider chose Not sure." },
         "end_station_name": { "type": "string" },
         "end_station_index": { "type": "integer", "minimum": 0 },
-        "note": { "type": "string" },
+        "note": { "type": "string", "$comment": "Typed at Finish. Notes added later are note events." },
         "summary": {
           "type": "object",
           "properties": {
@@ -242,6 +243,17 @@
         }
       },
       "additionalProperties": true
+    },
+    "note": {
+      "$comment": "A note the rider added after the ride, in the app's Sessions. Appended after session_end; a recording can have several.",
+      "type": "object",
+      "required": ["type", "added_at", "text"],
+      "properties": {
+        "type": { "const": "note" },
+        "added_at": { "type": "string", "format": "date-time" },
+        "text": { "type": "string" }
+      },
+      "additionalProperties": false
     }
   }
 }
