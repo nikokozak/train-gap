@@ -10,7 +10,7 @@ The recorder is the source of truth for route selection. Each recording includes
 The recorder records evidence, not station labels. You do not mark stations during the ride, so you cannot forget a mark. After the ride, `recording-summarize` finds the stops in the motion trace and labels them from your start and end stations.
 
 1) Choose **Line**, **Direction**, **Starting station**, and **Carrier**. The app remembers them for the next ride.
-2) On the platform, tap **Start recording**.
+2) On the platform, tap **Start recording**. The ride screen charts the last minute, one column per second: service, the round trip of each probe, UDP loss, and motion. Motion should rise when the train moves and fall at stops; if it stays flat, the phone records no motion.
 3) Lock the phone and put it away. Recording continues while the phone is locked. The lock screen (and the Dynamic Island) shows that it records, the time, and whether there is service.
 4) Optional: tap **Station** when the doors open, and **Anomaly** when something is unusual, for example the train stops between stations. The buttons are in the app and on the lock screen; they work without unlocking. A mark is a timestamp only. "Station marked" confirms each tap. Station marks help to check the stop detection; anomaly marks are listed in the summary.
 5) When you get off, tap **Stop**, then choose the station where you got off. **Not sure** is a valid answer.
