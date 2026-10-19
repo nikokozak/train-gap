@@ -34,7 +34,7 @@ train-gap run --speed 4 -- npm test
 train-gap run --line 3 -- python3 sync.py
 ```
 
-`run` sets `HTTP_PROXY`, `HTTPS_PROXY`, and `ALL_PROXY` (both cases), and `NODE_USE_ENV_PROXY=1` so that Node's `fetch` uses them (Node 22.21+ or 24.5+). This covers curl, Go, Python (`requests`, `urllib`), pip, npm, and git. On stderr, it writes a line for each stop and each change of service, so you can match a failure in your output to the moment it happened. The exit code is the command's exit code.
+`run` sets `HTTP_PROXY`, `HTTPS_PROXY`, and `ALL_PROXY` (both cases), and `NODE_USE_ENV_PROXY=1` so that Node's `fetch` uses them (Node 22.21+ or 24.5+). This covers curl, Go, Python (`requests`, `urllib`), pip, npm, and git. On stderr, it names the ride first, so that `--ride <name>` can play it again. Then it writes a line for each stop and each change of service, so you can match a failure in your output to the moment it happened. The exit code is the command's exit code.
 
 **Choose a ride.** Without flags, Train-Gap picks a random ride. `train-gap rides` lists them.
 
@@ -57,6 +57,34 @@ curl --http3-only --connect-to example.com:443:127.0.0.1:4433 https://example.co
 Use this for HTTP/3 (QUIC), games, voice, and your own UDP protocols: any client where you can set the server address. `--udp` can be given more than once. With `run`, give curl `--noproxy '*'`: curl does not send HTTP/3 through a proxy.
 
 Flags for both modes: `--line`, `--ride`, `--speed` (0.1 to 10, 1 is real time), `--manual` (start paused), `--port`, `--udp`.
+
+## Connect your app
+
+Train-Gap is a proxy on `localhost:1080`, for HTTP and SOCKS5 on the same port. Your app rides when its traffic goes through that port; the code of the app does not change. Send only the client through it: the part that would be on the train. Your backend's own calls to other services do not go through a tunnel.
+
+**A command-line app, a client library, or its tests.** Most tools and HTTP libraries read the proxy variables when they start. `run` sets them for the command and for each process that it starts. To put a long-running client on the ride while the terminal view is open, set them yourself:
+
+```bash
+train-gap run -- <your command or test suite>
+HTTPS_PROXY=http://localhost:1080 HTTP_PROXY=http://localhost:1080 <your client>
+```
+
+Node's built-in `fetch` reads the variables only with `NODE_USE_ENV_PROXY=1` (Node 22.21+ or 24.5+). If a client ignores the variables, give it the proxy URL in its proxy option. Almost every HTTP client has one. Use `http://localhost:1080`, or `socks5://localhost:1080` for a client that only speaks SOCKS.
+
+**A web app.** Open a separate browser profile that uses the proxy. For Chrome:
+
+```bash
+open -na "Google Chrome" --args --user-data-dir=/tmp/train-gap-chrome \
+  --proxy-server=http://localhost:1080 --proxy-bypass-list="<-loopback>"
+```
+
+Chrome does not send `localhost` through a proxy unless the bypass list has `<-loopback>`. Without it, a dev server on your machine, and the API calls to it, skip the ride. The separate profile keeps your other tabs off the ride.
+
+**A phone app.** The iOS Simulator uses the Mac's proxy settings: set the web proxy and the secure web proxy to `127.0.0.1:1080` in System Settings → Network → Details → Proxies. This puts the Mac's other apps on the ride too, so turn it off after. Start the Android emulator with `-http-proxy http://127.0.0.1:1080`. A real phone cannot connect, because Train-Gap listens on `127.0.0.1` only.
+
+**UDP.** A proxy carries TCP only. For HTTP/3, games, or voice, point the app's server address at a `--udp` port (see "Relay UDP" above).
+
+**Check it.** The terminal view lists each connection through the proxy. If a request of your app is not in the list, it does not ride. Usual causes: the client never proxies `localhost` (Go's HTTP client, and Chrome without `<-loopback>`), or the host is in `NO_PROXY`.
 
 ## How it works
 

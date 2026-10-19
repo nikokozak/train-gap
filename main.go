@@ -181,9 +181,10 @@ func (options rideOptions) newRide() (*sim.Ride, rides.Ride, error) {
 	return ride, chosen, nil
 }
 
-// describeRide says what plays: "the 3, Nostrand Av → Hoyt St (recorded Oct 2026 · Verizon)".
+// describeRide says what plays, name first, so that --ride can play it again:
+// "3-nostrand-av-to-hoyt-st-2026-10-106d (the 3, Nostrand Av → Hoyt St, recorded Oct 2026 · Verizon)".
 func describeRide(ride rides.Ride) string {
-	return fmt.Sprintf("the %s, %s (%s)", ride.LineID, ride.Route(lines.Get(ride.LineID)), ride.Source())
+	return fmt.Sprintf("%s (the %s, %s, %s)", ride.Name, ride.LineID, ride.Route(lines.Get(ride.LineID)), ride.Source())
 }
 
 // listRides prints the shipped rides, one per line.
