@@ -88,7 +88,7 @@ func main() {
 	var timeEndHHMM string
 
 	flag.StringVar(&inPath, "in", "", "path to MTA GTFS zip (e.g. google_transit.zip)")
-	flag.StringVar(&outPath, "out", "internal/lines/lines.json", "output lines.json path (the Xcode project links to this file)")
+	flag.StringVar(&outPath, "out", "internal/lines/lines.json", "output lines.json path (the recorder app keeps a copy of this file)")
 	flag.StringVar(&routesCSV, "routes", defaultRoutesCSV(), "comma-separated route short names to include (e.g. A,C,F,3,4,5)")
 	flag.BoolVar(&listRoutes, "list-routes", false, "list available GTFS routes and exit")
 	flag.BoolVar(&replaceExisting, "replace-existing", false, "replace an existing line with the GTFS-generated one (default: keep existing)")

@@ -1,30 +1,8 @@
 # Recordings (real subway measurements)
 
-The iPhone utility (`xcode/TrainGapRecorder/`) records NDJSON events matching:
-- `schemas/recording.v1.schema.json`
+Each ride in Train-Gap starts as a recording from the iPhone app [Train-Gap Recorder](https://github.com/nikokozak/train-gap-recorder). Its README explains how to install it, record a ride, and share the file. A recording is one NDJSON event per line, as defined in `schemas/recording.v1.schema.json`. This page explains how Train-Gap turns a recording into a ride.
 
-The recorder is the source of truth for route selection. Each recording includes the line/station *names* in `session_start`, so processing does not need to share the same station list.
-
-## Workflow
-
-The recorder records evidence, not station labels. You do not mark stations during the ride, so you cannot forget a mark. After the ride, `recording-summarize` finds the stops in the motion trace and labels them from your start and end stations.
-
-1) Choose **Line**, **Direction**, **Starting station**, and **Carrier**. The app remembers them for the next ride.
-2) On the platform, tap **Start recording**. The ride screen charts the last minute, one column per second: service, the round trip of each probe, UDP loss, and motion. Motion should rise when the train moves and fall at stops; if it stays flat, the phone records no motion.
-3) Lock the phone and put it away. Recording continues while the phone is locked. The lock screen (and the Dynamic Island) shows that it records, the time, and whether there is service.
-4) Optional: tap **Station** when the doors open, and **Anomaly** when something is unusual, for example the train stops between stations. The buttons are in the app and on the lock screen; they work without unlocking. A mark is a timestamp only. "Station marked" confirms each tap. Station marks help to check the stop detection; anomaly marks are listed in the summary.
-5) When you get off, tap **Stop**, then choose the station where you got off. **Not sure** is a valid answer. If the ride went wrong (for example, the wrong train), tap **Discard this ride** instead: the recording is deleted.
-
-Before the first ride:
-- Allow location access when the app asks. It keeps the app running while the phone is locked. The app does not save your location. Without it, keep the app open with the screen on.
-- Turn Wi-Fi off. Otherwise you measure station Wi-Fi, not cellular service. The app shows a warning when Wi-Fi is on.
-
-## Export from iPhone
-
-In the recorder app, open **Sessions** and tap a recording. It shows the length, where you got off, and the notes. From there:
-- **Share recording** sends the `.ndjson` file (AirDrop, Files, and so on).
-- **Add note** adds a note to the file, for example "phone in a pocket" or "held at Atlantic Av for 3 min".
-- **Delete recording** deletes the file. The app asks first; this cannot be undone.
+The recorder records evidence, not station labels: the probes, the motion, and your start and end stations. After the ride, `recording-summarize` finds the stops in the motion trace and labels them from your start and end stations. Each recording includes the line and station names in `session_start`, so the tools do not need the recorder's station list.
 
 ## What’s in the NDJSON
 
@@ -133,7 +111,7 @@ A ride file keeps the line, the stations, the stops and runs, the month, the car
 
 ## Station dataset
 
-One file, `internal/lines/lines.json`, serves both apps. The simulator embeds it; the Xcode project links to it (`xcode/TrainGapRecorder/TrainGapRecorder/lines.json` is a symlink). Station IDs are GTFS stop IDs, so recordings and the simulator use the same IDs.
+`internal/lines/lines.json` is the station dataset. The simulator embeds it, and the recorder app has a copy for its station picker. Station IDs are GTFS stop IDs, so recordings and the simulator use the same IDs.
 
 To rebuild it from the [MTA GTFS zip](https://new.mta.info/developers):
 
@@ -141,4 +119,4 @@ To rebuild it from the [MTA GTFS zip](https://new.mta.info/developers):
 go run ./cmd/lines-gtfs -in /path/to/google_transit.zip -replace-existing
 ```
 
-Rides refer to stations by these IDs, and each run must join two neighbouring stations of the line. After a rebuild, `go test ./rides` checks that every ride still fits.
+Rides refer to stations by these IDs, and each run must join two neighbouring stations of the line. After a rebuild, `go test ./rides` checks that every ride still fits. Copy the new file to the recorder too (see its README).

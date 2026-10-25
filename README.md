@@ -96,7 +96,7 @@ UDP does not resend, so the relay drops each datagram that meets no service, as 
 
 ## Rides
 
-The rides are in [`rides/`](rides/), one small JSON file each. There are few so far; more come as people ride and record. To record a ride and add it, see [docs/recordings.md](docs/recordings.md). A ride file keeps the line, the stations, the month, the carrier, and the measurements. It leaves out the day and time, your device, and your location.
+The rides are in [`rides/`](rides/), one small JSON file each. There are few so far; more come as they are recorded. They are recorded with [Train-Gap Recorder](https://github.com/nikokozak/train-gap-recorder), an iPhone app; [docs/recordings.md](docs/recordings.md) explains how a recording becomes a ride. A ride file keeps the line, the stations, the month, the carrier, and the measurements. It leaves out the day and time, your device, and your location.
 
 ## Compared with other tools
 
