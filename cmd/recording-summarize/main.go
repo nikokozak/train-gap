@@ -69,6 +69,8 @@ type stopDetection struct {
 	MarksNearStops int `json:"marks_near_stops"`
 	// When the rider marked an anomaly (for example a stop between stations), in seconds into the ride.
 	AnomalyMarksS []int64 `json:"anomaly_marks_s,omitempty"`
+	// Set when the rider walked before the first run or after the last: the ride without the walks.
+	Ride *recording.TimeSpan `json:"ride,omitempty"`
 }
 
 // probeStats summarizes the probes that started inside a time window.
@@ -318,7 +320,10 @@ func detectSegments(ride recording.Recording, settings recording.Settings) ([]se
 	segmentCount := len(result.Runs)
 	detection.ExpectedSegments = &segmentCount
 	detection.DetectedSegments = segmentCount
-	segments, stops := labelRuns(ride.Start.RouteStations, result.Runs, ride.EndMS(), ride.Samples)
+	segments, stops := labelRuns(ride.Start.RouteStations, result.Runs, result.Ride, ride.Samples)
+	if result.Ride.StartMS > 0 || result.Ride.EndMS < ride.EndMS() {
+		detection.Ride = &result.Ride
+	}
 	for index, segment := range segments {
 		segments[index].udpStats = udpStatsBetween(ride.UDPProbes, segment.DepartTMS, segment.ArriveTMS)
 	}
@@ -329,11 +334,11 @@ func detectSegments(ride recording.Recording, settings recording.Settings) ([]se
 }
 
 // labelRuns names each run and stop: run k goes from route[k] to route[k+1]. Each stop is the
-// time before a run; the last stop, until endMS, is where the rider got off.
-func labelRuns(route []recording.RouteStation, runs []recording.TimeSpan, endMS int64, samples []recording.Sample) ([]segmentSummary, []stopSummary) {
+// time before a run; the first starts and the last ends with the ride (without the rider's walks).
+func labelRuns(route []recording.RouteStation, runs []recording.TimeSpan, ride recording.TimeSpan, samples []recording.Sample) ([]segmentSummary, []stopSummary) {
 	var segments []segmentSummary
 	var stops []stopSummary
-	previousEndMS := int64(0)
+	previousEndMS := ride.StartMS
 	for position, run := range runs {
 		stops = append(stops, makeStop(route[position], previousEndMS, run.StartMS, samples))
 		segments = append(segments, segmentSummary{
@@ -348,7 +353,7 @@ func labelRuns(route []recording.RouteStation, runs []recording.TimeSpan, endMS 
 		})
 		previousEndMS = run.EndMS
 	}
-	stops = append(stops, makeStop(route[len(runs)], previousEndMS, endMS, samples))
+	stops = append(stops, makeStop(route[len(runs)], previousEndMS, ride.EndMS, samples))
 	return segments, stops
 }
 
@@ -462,6 +467,9 @@ func printSummary(s summary) {
 		if detection.Marks > 0 {
 			fmt.Printf("  station marks near detected stops: %d of %d\n", detection.MarksNearStops, detection.Marks)
 		}
+		if ride := detection.Ride; ride != nil {
+			fmt.Printf("  ride: %s to %s (walking before and after is left out)\n", minutesAndSeconds(ride.StartMS), minutesAndSeconds(ride.EndMS))
+		}
 		for _, seconds := range detection.AnomalyMarksS {
 			fmt.Printf("  anomaly marked at %d:%02d\n", seconds/60, seconds%60)
 		}
@@ -505,7 +513,7 @@ func printEnergyTrace(path string, settings recording.Settings) error {
 	fmt.Printf("# %s\n", path)
 	// relative = smoothed jolt / ride median (stops are well below 1); service: 1 = a nearby probe
 	// succeeded, 0 = probes failed, blank = no probe.
-	fmt.Println("t_s,jolt_mg,smoothed_mg,relative,service,mark")
+	fmt.Println("t_s,jolt_mg,smoothed_mg,relative,service,mark,walking")
 	for _, second := range recording.SecondsOfRide(ride, settings) {
 		service := ""
 		if second.HasProbe {
@@ -523,9 +531,19 @@ func printEnergyTrace(path string, settings recording.Settings) error {
 				}
 			}
 		}
-		fmt.Printf("%.1f,%.1f,%.1f,%.2f,%s,%s\n", float64(second.StartMS)/1000, second.JoltMilliG, second.SmoothedMilliG, second.RelativeJolt, service, markKind)
+		walking := ""
+		if second.IsWalking {
+			walking = "1"
+		}
+		fmt.Printf("%.1f,%.1f,%.1f,%.2f,%s,%s,%s\n", float64(second.StartMS)/1000, second.JoltMilliG, second.SmoothedMilliG, second.RelativeJolt, service, markKind, walking)
 	}
 	return nil
+}
+
+// minutesAndSeconds is "15:04" for 904_000 ms.
+func minutesAndSeconds(timeMS int64) string {
+	seconds := timeMS / 1000
+	return fmt.Sprintf("%d:%02d", seconds/60, seconds%60)
 }
 
 func pct(n, d int) float64 {

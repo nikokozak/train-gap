@@ -17,6 +17,9 @@ import (
 //   - Service. Stations have cell service. On lines without tunnel coverage, each tunnel shows as
 //     one long stretch of failed probes. A quiet stretch without service is a train crawling in a
 //     tunnel, not a stop.
+//   - Walking. A rider who walks is not on the train. The ride lies between walks: only the first
+//     stop (walking to the train) and the last stop (walking off it, before a late Stop tap) can
+//     contain walking, and the ride file leaves those walks out.
 //
 // segmentRide picks the stops that fit both kinds of evidence best over the whole ride. When the
 // number of tunnel gaps equals the number of segments, each segment must contain exactly one gap.
@@ -54,6 +57,15 @@ const (
 // Walking jolts far harder than a train. The cap keeps a short walk from outweighing many
 // seconds of other evidence.
 const maximumRelativeJolt = 2.0
+
+// Walking is a smoothed jolt of at least walkingMilliG for at least minimumWalkSeconds. On the
+// rides of 2026-10, a train never held above 233 mg for 10 s (with the rider moving in the car),
+// and riders walking off the train held 436 to 1150 mg. Unlike the train's jolt, walking is
+// strong wherever the phone is, so this limit is absolute.
+const (
+	walkingMilliG      = 300.0
+	minimumWalkSeconds = 10
+)
 
 // Extra cost per second for a stop where probes failed: stations have service.
 const noServiceStopPenalty = 1.0
@@ -101,6 +113,7 @@ type SecondOfRide struct {
 	RelativeJolt   float64 // SmoothedMilliG divided by the ride's median, capped at maximumRelativeJolt.
 	HasProbe       bool
 	HasService     bool
+	IsWalking      bool // The rider walks: see walkingMilliG.
 }
 
 // stopCost is low where a stop is likely: the phone is quiet and probes get through.
@@ -118,8 +131,8 @@ func (second SecondOfRide) moveCost() float64 {
 
 // TimeSpan is a half-open span of time: [StartMS, EndMS).
 type TimeSpan struct {
-	StartMS int64
-	EndMS   int64
+	StartMS int64 `json:"start_t_ms"`
+	EndMS   int64 `json:"end_t_ms"`
 }
 
 // SecondsOfRide combines motion and probes into one value per second, in time order, up to the
@@ -149,6 +162,8 @@ func SecondsOfRide(recording Recording, settings Settings) []SecondOfRide {
 		smoothedValues[index] = seconds[index].SmoothedMilliG
 	}
 
+	markWalking(seconds)
+
 	// The train runs most of the ride, so the median is the usual running level for this phone position.
 	rideLevel := median(smoothedValues)
 	successBySecond := map[int64]bool{} // Second -> any probe that started in it succeeded.
@@ -167,6 +182,22 @@ func SecondsOfRide(recording Recording, settings Settings) []SecondOfRide {
 		}
 	}
 	return seconds
+}
+
+// markWalking sets IsWalking on each stretch of at least minimumWalkSeconds at walking level.
+func markWalking(seconds []SecondOfRide) {
+	stretchStart := 0
+	for index := 0; index <= len(seconds); index++ {
+		if index < len(seconds) && seconds[index].SmoothedMilliG >= walkingMilliG {
+			continue
+		}
+		if index-stretchStart >= minimumWalkSeconds {
+			for walkingIndex := stretchStart; walkingIndex < index; walkingIndex++ {
+				seconds[walkingIndex].IsWalking = true
+			}
+		}
+		stretchStart = index + 1
+	}
 }
 
 func median(values []float64) float64 {
@@ -214,8 +245,8 @@ func findTunnelGaps(samples []Sample, endMS int64, settings Settings) []TimeSpan
 // segmentRide splits the ride into exactly segmentCount moving runs separated by stops, choosing
 // the split with the lowest total cost. The stops at the start and end may have any length; the
 // others last MinimumStopSeconds to maximumStopMS, and runs last MinimumSegmentSeconds to
-// maximumSegmentMS. When tunnelGaps is not nil, it has one gap per run, and run k must contain gap k.
-// It returns nil when no split fits.
+// maximumSegmentMS. Only the stops at the start and end contain walking. When tunnelGaps is not
+// nil, it has one gap per run, and run k must contain gap k. It returns nil when no split fits.
 //
 // This is a dynamic program over boundary seconds. For each run k and second t it keeps the best
 // cost of the ride up to "run k departs at t" and up to "run k arrives at t".
@@ -235,9 +266,14 @@ func segmentRide(seconds []SecondOfRide, segmentCount int, tunnelGaps []TimeSpan
 	}
 	stopPrefix := make([]float64, secondCount+1)
 	movePrefix := make([]float64, secondCount+1)
+	walkPrefix := make([]int, secondCount+1)
 	for index, second := range seconds {
 		stopPrefix[index+1] = stopPrefix[index] + second.stopCost()
 		movePrefix[index+1] = movePrefix[index] + second.moveCost()
+		walkPrefix[index+1] = walkPrefix[index]
+		if second.IsWalking {
+			walkPrefix[index+1]++
+		}
 	}
 
 	// With tunnel gaps, run k departs before gap k and after gap k-1, and arrives after gap k and before gap k+1.
@@ -293,7 +329,8 @@ func segmentRide(seconds []SecondOfRide, segmentCount int, tunnelGaps []TimeSpan
 			}
 			for arrival := departure; arrival >= 0; arrival-- {
 				stopMS := boundaryMS(departure) - boundaryMS(arrival)
-				if stopMS > maximumStopMS {
+				// An earlier arrival only makes the stop longer and keeps any walking in it.
+				if stopMS > maximumStopMS || walkPrefix[departure] > walkPrefix[arrival] {
 					break
 				}
 				if stopMS < minimumStopMS {
@@ -311,7 +348,8 @@ func segmentRide(seconds []SecondOfRide, segmentCount int, tunnelGaps []TimeSpan
 			}
 			for departure := arrival; departure >= 0; departure-- {
 				runMS := boundaryMS(arrival) - boundaryMS(departure)
-				if runMS > maximumSegmentMS {
+				// An earlier departure only makes the run longer and keeps any walking in it.
+				if runMS > maximumSegmentMS || walkPrefix[arrival] > walkPrefix[departure] {
 					break
 				}
 				if runMS < minimumSegmentMS {
@@ -356,6 +394,10 @@ type Detection struct {
 	// Runs[k] is the train moving from route station k to route station k+1. The stops are the
 	// times between runs. Nil when the stops could not be found.
 	Runs []TimeSpan
+	// Ride is the part of the recording that the ride file keeps: from the end of the last walk
+	// before the first run (the rider walking to the train) to the start of the first walk after
+	// the last run (the rider walking off), or to the Stop tap. The first and last stops end here.
+	Ride TimeSpan
 	// Stretches without service long enough to be a tunnel. On lines without tunnel coverage,
 	// one per segment.
 	TunnelGaps int
@@ -406,8 +448,29 @@ func DetectStops(recording Recording, settings Settings) Detection {
 		detection.Status = StatusNoFit
 		return detection
 	}
+	detection.Ride = rideSpan(seconds, detection.Runs, endMS)
 	detection.MarksNearStops = countMarksNearStops(recording.Marks, detection.Runs)
 	return detection
+}
+
+// rideSpan leaves out the walks before the first run and after the last (see Detection.Ride).
+func rideSpan(seconds []SecondOfRide, runs []TimeSpan, endMS int64) TimeSpan {
+	firstRun, lastRun := runs[0], runs[len(runs)-1]
+	// The last run can end up to a second after the Stop tap: runs end on whole motion batches.
+	span := TimeSpan{StartMS: 0, EndMS: max(endMS, lastRun.EndMS)}
+	for _, second := range seconds {
+		if !second.IsWalking {
+			continue
+		}
+		if second.StartMS < firstRun.StartMS {
+			span.StartMS = min(second.StartMS+batchDurationMS, firstRun.StartMS)
+		}
+		if second.StartMS >= lastRun.EndMS {
+			span.EndMS = second.StartMS
+			break
+		}
+	}
+	return span
 }
 
 // countMarksNearStops is the calibration check: the rider taps Station when the doors open, so

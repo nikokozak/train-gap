@@ -6,19 +6,20 @@ import (
 	"github.com/nikokozak/train-gap/internal/recording"
 )
 
-// Run k goes from route[k] to route[k+1]; the stops fill the time around the runs.
+// Run k goes from route[k] to route[k+1]; the stops fill the ride around the runs.
 func TestLabelRuns(t *testing.T) {
 	route := []recording.RouteStation{{ID: "A", Name: "Alpha"}, {ID: "B", Name: "Bravo"}, {ID: "C", Name: "Charlie"}}
 	runs := []recording.TimeSpan{{StartMS: 20_000, EndMS: 80_000}, {StartMS: 95_000, EndMS: 155_000}}
 
-	segments, stops := labelRuns(route, runs, 175_000, nil)
+	ride := recording.TimeSpan{StartMS: 5_000, EndMS: 170_000} // Walks before 5 s and from 170 s are left out.
+	segments, stops := labelRuns(route, runs, ride, nil)
 	if len(segments) != 2 || segments[1].FromStationName != "Bravo" || segments[1].ToStationName != "Charlie" || segments[1].DurationMS != 60_000 {
 		t.Fatalf("segments = %+v; want Alpha->Bravo, Bravo->Charlie", segments)
 	}
 	wantStops := []struct {
 		stationID      string
 		startMS, endMS int64
-	}{{"A", 0, 20_000}, {"B", 80_000, 95_000}, {"C", 155_000, 175_000}}
+	}{{"A", 5_000, 20_000}, {"B", 80_000, 95_000}, {"C", 155_000, 170_000}}
 	if len(stops) != len(wantStops) {
 		t.Fatalf("stops = %+v; want 3", stops)
 	}

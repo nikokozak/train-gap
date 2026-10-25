@@ -81,3 +81,34 @@ func TestToRide(t *testing.T) {
 		t.Fatalf("at B: delay %d ms; want 25 (half the 50 ms round trip)", delay)
 	}
 }
+
+// The rider walked for 30 s before the ride, and tapped Stop long after walking off the train.
+// The ride file starts after the first walk and ends where the second begins.
+func TestToRideLeavesOutWalks(t *testing.T) {
+	phases := []phase{{30, walkingJolt, true}}
+	phases = append(phases, stationTunnelStation(phase{15, quietJolt, true}, phase{40, runningJolt, false})...)
+	phases = append(phases, phase{40, walkingJolt, true}, phase{60, movingInCarJolt, true})
+	batches, samples := syntheticRide(phases...)
+	recorded := Recording{
+		Start: SessionStart{
+			StartedAt:     "2026-10-03T12:00:00Z",
+			LineID:        "X",
+			RouteStations: []RouteStation{{"A", "Alpha"}, {"B", "Bravo"}, {"C", "Charlie"}},
+		},
+		Motion:  batches,
+		Samples: samples,
+		End:     SessionEnd{EndStationID: "C"},
+	}
+	ride, _, err := ToRide(recorded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seconds []int
+	for _, phase := range ride.Phases {
+		seconds = append(seconds, len(phase.DelayMS))
+	}
+	// As in TestToRide, without the 30 s walk before and everything from 205 s on.
+	if want := []int{20, 60, 15, 60, 20}; !reflect.DeepEqual(seconds, want) {
+		t.Fatalf("phase lengths = %v s; want %v s", seconds, want)
+	}
+}

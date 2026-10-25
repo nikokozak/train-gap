@@ -5,11 +5,13 @@ import (
 	"testing"
 )
 
-// Jolt levels for synthetic rides, in milli-g. Real rides: stops 10-40, running 60-150, walking 250+.
+// Jolt levels for synthetic rides, in milli-g. Real rides: stops 10-40, running 60-150, a rider
+// moving in the car up to about 230, walking 300 and more.
 const (
-	quietJolt   = 5
-	runningJolt = 100
-	walkingJolt = 400
+	quietJolt       = 5
+	runningJolt     = 100
+	movingInCarJolt = 250
+	walkingJolt     = 400
 )
 
 const readingsPerBatch = 20 // One-second batches at 20 Hz.
@@ -132,10 +134,16 @@ func TestDetectStops(t *testing.T) {
 			wantRuns:     []TimeSpan{{20_000, 80_000}, {95_000, 155_000}},
 		},
 		{
-			name:         "walking in the car at a station does not hide the stop",
-			phases:       stationTunnelStation(phase{15, walkingJolt, true}, tunnel...),
+			name:         "moving in the car at a station does not hide the stop",
+			phases:       stationTunnelStation(phase{15, movingInCarJolt, true}, tunnel...),
 			endStationID: "C",
 			wantStatus:   StatusMatched,
+		},
+		{
+			name:         "the ride lies between walks: after a walk at a middle station, the stops need a check",
+			phases:       stationTunnelStation(phase{15, walkingJolt, true}, tunnel...),
+			endStationID: "C",
+			wantStatus:   StatusMotionOnly,
 		},
 		{
 			name:         "a wired tunnel: motion alone places the stops",
@@ -189,6 +197,45 @@ func TestDetectStops(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The rider started recording before walking to the train, and tapped Stop long after walking off
+// it. The ride leaves out both walks and the time after the second one.
+func TestDetectStopsLeavesOutWalks(t *testing.T) {
+	phases := []phase{{30, walkingJolt, true}}
+	phases = append(phases, stationTunnelStation(phase{15, quietJolt, true}, phase{40, runningJolt, false})...)
+	phases = append(phases, phase{40, walkingJolt, true}, phase{60, movingInCarJolt, true})
+	batches, samples := syntheticRide(phases...)
+	recording := Recording{
+		Start:   SessionStart{RouteStations: []RouteStation{{"A", "Alpha"}, {"B", "Bravo"}, {"C", "Charlie"}}},
+		Motion:  batches,
+		Samples: samples,
+		End:     SessionEnd{EndStationID: "C"},
+	}
+	detection := DetectStops(recording, DefaultSettings)
+	// stationTunnelStation alone has runs at 20-80 s and 95-155 s and ends at 175 s; here it starts at 30 s.
+	wantRuns := []TimeSpan{{50_000, 110_000}, {125_000, 185_000}}
+	if detection.Status != StatusMatched || !reflect.DeepEqual(detection.Runs, wantRuns) {
+		t.Fatalf("status %q, runs %v; want matched, %v", detection.Status, detection.Runs, wantRuns)
+	}
+	if want := (TimeSpan{30_000, 205_000}); detection.Ride != want {
+		t.Fatalf("ride = %v; want %v", detection.Ride, want)
+	}
+}
+
+func TestMarkWalking(t *testing.T) {
+	smoothedMilliG := []float64{50, 400, 400, 50, 300, 300, 300, 300, 300, 300, 300, 300, 300, 300, 50}
+	seconds := make([]SecondOfRide, len(smoothedMilliG))
+	for index, value := range smoothedMilliG {
+		seconds[index].SmoothedMilliG = value
+	}
+	markWalking(seconds)
+	for index, second := range seconds {
+		// Only the 10 s at walking level count; the 2 s at 400 mg are too short.
+		if want := index >= 4 && index <= 13; second.IsWalking != want {
+			t.Fatalf("second %d: IsWalking = %v; want %v", index, second.IsWalking, want)
+		}
 	}
 }
 

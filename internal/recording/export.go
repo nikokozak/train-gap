@@ -14,8 +14,9 @@ import (
 const roundTripsPerNewConnection = 3
 
 // ToRide turns a recording into a ride: the detected stops and runs, each with the delay measured
-// in every second of it. It leaves out what could identify the rider or is not needed: the day
-// and time, the device, the session ID, the probe URLs, and the motion data.
+// in every second of it. It leaves out the rider's walks before and after the ride
+// (Detection.Ride), and what could identify the rider or is not needed: the day and time, the
+// device, the session ID, the probe URLs, and the motion data.
 func ToRide(recording Recording) (rides.Ride, Detection, error) {
 	detection := DetectStops(recording, DefaultSettings)
 	if detection.Runs == nil {
@@ -26,9 +27,7 @@ func ToRide(recording Recording) (rides.Ride, Detection, error) {
 		return rides.Ride{}, detection, fmt.Errorf("session_start started_at: %w", err)
 	}
 
-	// The last run can end up to a second after the Stop tap: runs end on whole motion batches.
-	rideEndMS := max(recording.EndMS(), detection.Runs[len(detection.Runs)-1].EndMS)
-	delays := measuredDelays(recording.Samples, rideEndMS)
+	delays := measuredDelays(recording.Samples, detection.Ride.EndMS)
 	toSecond := func(timeMS int64) int { return min(int((timeMS+500)/1000), len(delays)) }
 
 	ride := rides.Ride{LineID: recording.Start.LineID, Month: startedAt.UTC().Format("2006-01"), Carrier: recording.Start.Carrier}
@@ -39,7 +38,7 @@ func ToRide(recording Recording) (rides.Ride, Detection, error) {
 		}
 	}
 	route := recording.Start.RouteStations
-	previousEnd := 0
+	previousEnd := toSecond(detection.Ride.StartMS)
 	for position, run := range detection.Runs {
 		start, end := toSecond(run.StartMS), toSecond(run.EndMS)
 		addPhase(rides.Phase{StationID: route[position].ID}, previousEnd, start)

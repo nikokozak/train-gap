@@ -76,8 +76,11 @@ go run ./cmd/recording-summarize --json -- path/to/session.ndjson
 Your start and end stations give the number of segments. The summarizer then finds where the stops are, using two kinds of evidence:
 - **Motion.** A running train makes the phone jolt; a stopped train does not. The jolt is measured relative to the ride's own typical level, so it does not matter whether the phone is in your hand or your pocket.
 - **Service.** Stations have cell service. On lines without tunnel coverage, each tunnel shows as one long stretch of failed probes. A quiet stretch without service is a train crawling in a tunnel, not a stop.
+- **Walking.** Walking jolts much harder than a train: 300 mg or more for at least 10 s. You are not on the train while you walk, so the ride lies between walks. A walk to the train before the first run, and a walk off it if you tap Stop late, are left out of the ride, with everything after that walk. The summary shows the ride that is left ("ride: 0:00 to 15:58").
 
 It chooses the stops that fit both best over the whole ride. Motion after the Stop tap is ignored.
+
+Stay in one car. A walk at a station in the middle of the ride (for example, to change cars) prevents `matched`.
 
 The result is in `stop_detection.status`:
 - `matched`: the number of tunnels without service equals the number of segments. Each segment contains one tunnel; motion places the stops. This is the reliable case.
@@ -97,7 +100,7 @@ To see the evidence second by second:
 go run ./cmd/recording-summarize -energy -- path/to/session.ndjson > energy.csv
 ```
 
-Each row is one second: the jolt, the smoothed jolt, the jolt relative to the ride's typical level (stops are well below 1), service (`1` a probe got through, `0` probes failed), and `mark` (`station` or `anomaly`) where you tapped a mark button. The flags `-min-stop-s`, `-min-segment-s`, `-smooth-s`, and `-tunnel-gap-s` change the limits.
+Each row is one second: the jolt, the smoothed jolt, the jolt relative to the ride's typical level (stops are well below 1), service (`1` a probe got through, `0` probes failed), `mark` (`station` or `anomaly`) where you tapped a mark button, and `walking` (`1` for walking). The flags `-min-stop-s`, `-min-segment-s`, `-smooth-s`, and `-tunnel-gap-s` change the limits.
 
 ## Ride your recording
 
