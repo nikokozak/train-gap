@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -56,6 +58,29 @@ func TestViewFitsTheTerminal(t *testing.T) {
 			}
 		}
 	}
+}
+
+// A route too long for the row loses the source first, then gets cut; the length stays.
+func TestRideListKeepsTheLength(t *testing.T) {
+	longest := rides.All()[0]
+	for _, ride := range rides.All() {
+		if len(ride.Route(lines.Get(ride.LineID))) > len(longest.Route(lines.Get(longest.LineID))) {
+			longest = ride
+		}
+	}
+	model := NewModel(testRide(t, longest), startTestProxy(t), []rides.Ride{longest}, 0)
+	minutes := fmt.Sprintf("%d min", int(longest.Duration().Round(time.Minute).Minutes()))
+	for _, width := range []int{72, 40} {
+		row := model.viewRideList(width, 2)[1]
+		if !strings.HasSuffix(strings.TrimRight(stripStyles(row), " "), minutes) {
+			t.Errorf("width %d: row %q; want it to end with %q", width, stripStyles(row), minutes)
+		}
+	}
+}
+
+// stripStyles removes the terminal color codes from a rendered row.
+func stripStyles(row string) string {
+	return regexp.MustCompile("\x1b\\[[0-9;]*m").ReplaceAllString(row, "")
 }
 
 // tab, down, enter switches to the next ride in the list.

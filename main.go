@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"text/tabwriter"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -187,12 +188,14 @@ func describeRide(ride rides.Ride) string {
 	return fmt.Sprintf("%s (the %s, %s, %s)", ride.Name, ride.LineID, ride.Route(lines.Get(ride.LineID)), ride.Source())
 }
 
-// listRides prints the shipped rides, one per line.
-func listRides() {
+// listRides prints the shipped rides, one per line, in columns as wide as their longest entry.
+func listRides() error {
+	table := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	for _, ride := range rides.All() {
 		minutes := int(ride.Duration().Round(time.Minute).Minutes())
-		fmt.Printf("%-44s  %-2s  %-36s  %2d min  %s\n", ride.Name, ride.LineID, ride.Route(lines.Get(ride.LineID)), minutes, ride.Source())
+		fmt.Fprintf(table, "%s\t%s\t%s\t%2d min\t%s\n", ride.Name, ride.LineID, ride.Route(lines.Get(ride.LineID)), minutes, ride.Source())
 	}
+	return table.Flush()
 }
 
 func main() {
@@ -200,7 +203,10 @@ func main() {
 	case len(os.Args) > 1 && os.Args[1] == "run":
 		os.Exit(runCommand(os.Args[2:]))
 	case len(os.Args) > 1 && os.Args[1] == "rides":
-		listRides()
+		if err := listRides(); err != nil {
+			fmt.Fprintln(os.Stderr, "train-gap:", err)
+			os.Exit(1)
+		}
 	default:
 		runTerminalUI()
 	}

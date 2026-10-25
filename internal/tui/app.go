@@ -413,9 +413,15 @@ func (m Model) viewRideList(width, rowCount int) []string {
 			marker, nameColor = paintBold(colorBright, "▸ "), colorBright
 		}
 		minutes := int(ride.Duration().Round(time.Minute).Minutes())
-		left := marker + badge(ride.LineID) + paint(colorText, " ") + paint(nameColor, ride.Route(lines.Get(ride.LineID)))
-		right := paint(colorDim, fmt.Sprintf("%d min · %s", minutes, ride.Source()))
-		rows = append(rows, spread(left, right, width))
+		prefix := marker + badge(ride.LineID) + paint(colorText, " ")
+		route := ride.Route(lines.Get(ride.LineID))
+		// A long route drops the source, then gets cut, so that the length stays in view.
+		right := fmt.Sprintf("%d min · %s", minutes, ride.Source())
+		if lipgloss.Width(prefix)+lipgloss.Width(route)+1+lipgloss.Width(right) > width {
+			right = fmt.Sprintf("%d min", minutes)
+		}
+		route = truncateText(route, width-lipgloss.Width(prefix)-1-lipgloss.Width(right))
+		rows = append(rows, spread(prefix+paint(nameColor, route), paint(colorDim, right), width))
 	}
 	// Empty rows keep the panel's height while the list is open.
 	for len(rows) < rowCount {
