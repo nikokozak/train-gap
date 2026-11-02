@@ -1,6 +1,8 @@
 package main
 
 import (
+	"flag"
+	"strings"
 	"testing"
 
 	"github.com/nikokozak/train-gap/rides"
@@ -67,6 +69,21 @@ func TestParseUDPRelay(t *testing.T) {
 		got, err := parseUDPRelay(test.value)
 		if (err != nil) != test.wantErr || got != test.want {
 			t.Errorf("parseUDPRelay(%q) = %+v, %v; want %+v, error %v", test.value, got, err, test.want, test.wantErr)
+		}
+	}
+}
+
+// The help names each flag's argument. Go's flag package takes the first back-quoted word in the
+// description as that name.
+func TestFlagHelpNamesTheArguments(t *testing.T) {
+	flags := flag.NewFlagSet("train-gap", flag.ContinueOnError)
+	addRideFlags(flags, 1080)
+	var help strings.Builder
+	flags.SetOutput(&help)
+	flags.PrintDefaults()
+	for _, want := range []string{"-ride name", "-udp PORT=HOST:PORT"} {
+		if !strings.Contains(help.String(), want) {
+			t.Errorf("the help has no %q:\n%s", want, help.String())
 		}
 	}
 }

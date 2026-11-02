@@ -72,13 +72,13 @@ type udpRelay struct {
 func addRideFlags(flags *flag.FlagSet, defaultPort int) rideOptions {
 	options := rideOptions{
 		lineID:    flags.String("line", "", "ride a random recording on this line"),
-		rideName:  flags.String("ride", "", "a ride from `train-gap rides`, a ride file (.json), or an iPhone recording (.ndjson)"),
+		rideName:  flags.String("ride", "", "the `name` of a ride from 'train-gap rides', a ride file (.json), or an iPhone recording (.ndjson)"),
 		port:      flags.Int("port", defaultPort, "proxy port, SOCKS5 and HTTP (0 picks a free port)"),
 		speed:     flags.Float64("speed", 1.0, "simulation speed, 0.1 to 10 (1 is real time)"),
 		isPaused:  flags.Bool("manual", false, "start paused; press n to step through stops and runs"),
 		udpRelays: &[]udpRelay{},
 	}
-	flags.Func("udp", "relay UDP from 127.0.0.1:`PORT=HOST:PORT` to HOST:PORT through the ride (repeatable)", func(value string) error {
+	flags.Func("udp", "relay UDP from 127.0.0.1:PORT to HOST:PORT through the ride, given as `PORT=HOST:PORT` (repeatable)", func(value string) error {
 		relay, err := parseUDPRelay(value)
 		if err != nil {
 			return err
