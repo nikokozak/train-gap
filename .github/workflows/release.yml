@@ -1,0 +1,53 @@
+name: release
+
+# Push a tag such as v0.1.0 to publish a GitHub release with binaries for macOS, Linux, and
+# Windows. The Homebrew formula (nikokozak/homebrew-tap) builds from the tag's source instead.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: test
+        run: go test ./...
+
+      - name: build
+        run: |
+          mkdir dist
+          for target in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64; do
+            os=${target%/*}; arch=${target#*/}
+            name="train-gap_${GITHUB_REF_NAME}_${os}_${arch}"
+            binary=train-gap; [ "$os" = windows ] && binary=train-gap.exe
+            mkdir "$name"
+            CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath \
+              -ldflags "-s -w -X main.releaseVersion=${GITHUB_REF_NAME}" -o "$name/$binary" .
+            cp LICENSE README.md "$name/"
+            if [ "$os" = windows ]; then zip -qr "dist/$name.zip" "$name"; else tar -czf "dist/$name.tar.gz" "$name"; fi
+          done
+          (cd dist && sha256sum * > checksums.txt)
+
+      - name: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A tag with a suffix, such as v0.2.0-rc.1, is a pre-release: never the "Latest" release.
+          prerelease=()
+          case "$GITHUB_REF_NAME" in *-*) prerelease=(--prerelease --latest=false) ;; esac
+          # A re-run after a failed upload finds the release already there, possibly still a draft:
+          # gh release create uploads to a draft and publishes it last. Replace the files, then publish.
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+            gh release edit "$GITHUB_REF_NAME" --draft=false "${prerelease[@]}"
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes "${prerelease[@]}"
+          fi

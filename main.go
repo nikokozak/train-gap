@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -36,6 +37,7 @@ Usage:
   train-gap [flags]                    Show the ride in the terminal and run the proxy.
   train-gap run [flags] -- <command>   Run a command through the proxy while the ride plays.
   train-gap rides                      List the recorded rides.
+  train-gap --version                  Print the version.
 
 Without --ride, Train-Gap picks a random ride (on --line, if given). UDP does not go through
 the proxy; --udp relays one UDP destination through the ride.
@@ -53,6 +55,22 @@ Examples:
   curl --proxy http://localhost:1080 https://example.com
   train-gap --udp 8053=1.1.1.1:53           # then: dig @127.0.0.1 -p 8053 example.com
 `
+
+// releaseVersion is set for release builds: -ldflags "-X main.releaseVersion=v0.1.0". The release
+// workflow and the Homebrew formula set it, because they build without git history.
+var releaseVersion string
+
+// versionText is the release version, or else the one that the Go build records: the module
+// version for go install, a version from git for go build in a checkout, "(devel)" for go run.
+func versionText() string {
+	if releaseVersion != "" {
+		return releaseVersion
+	}
+	if info, isAvailable := debug.ReadBuildInfo(); isAvailable {
+		return info.Main.Version
+	}
+	return "(unknown)"
+}
 
 // rideOptions are the flags shared by both modes.
 type rideOptions struct {
@@ -209,6 +227,8 @@ func main() {
 	switch {
 	case len(os.Args) > 1 && os.Args[1] == "run":
 		os.Exit(runCommand(os.Args[2:]))
+	case len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "-version"):
+		fmt.Println("train-gap", versionText())
 	case len(os.Args) > 1 && os.Args[1] == "rides":
 		if err := listRides(); err != nil {
 			fmt.Fprintln(os.Stderr, "train-gap:", err)
