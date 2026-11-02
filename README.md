@@ -2,6 +2,8 @@
 
 Train-Gap is a local proxy that replays real NYC subway rides. Each ride was recorded on a phone: the cell service and the delay in every second. While the recorded train is in a tunnel without service, your app's connections stall, as they did on the real train. When the train gets to the next station, they continue.
 
+The gaps are long. On the rides recorded so far, the phone could not reach the internet for 42% to 74% of each ride, and the longest gap lasted 2 minutes 7 seconds.
+
 Use it to see what your app does on a commute: spinners that never end, retries that pile up, timeouts that are too short or too long, offline queues that never flush.
 
 ![A 3 train ride. In the tunnel, new connections wait for service; at the next station they finish.](docs/demo.gif)
@@ -51,10 +53,10 @@ train-gap --udp 8053=1.1.1.1:53
 dig @127.0.0.1 -p 8053 example.com                    # DNS
 
 train-gap --udp 4433=example.com:443
-curl --http3-only --connect-to example.com:443:127.0.0.1:4433 https://example.com
+"$(brew --prefix curl)/bin/curl" --http3-only --connect-to example.com:443:127.0.0.1:4433 https://example.com
 ```
 
-Use this for HTTP/3 (QUIC), games, voice, and your own UDP protocols: any client where you can set the server address. `--udp` can be given more than once. With `run`, give curl `--noproxy '*'`: curl does not send HTTP/3 through a proxy.
+The curl that comes with macOS has no HTTP/3; Homebrew's does (`brew install curl`). Use this for HTTP/3 (QUIC), games, voice, and your own UDP protocols: any client where you can set the server address. `--udp` can be given more than once. With `run`, give curl `--noproxy '*'`: curl does not send HTTP/3 through a proxy.
 
 Flags for both modes: `--line`, `--ride`, `--speed` (0.1 to 10, 1 is real time), `--manual` (start paused), `--port`, `--udp`, `--lan` (also accept devices on your network; see "A phone app" below).
 
@@ -92,28 +94,32 @@ Simulators and emulators run on your computer, so they need no `--lan`. The iOS 
 
 ## How it works
 
-A ride is a list of station stops and runs between stations, with one measurement for each second: either no service, or the delay that the proxy adds in each direction (half the round trip that the phone measured). Train-Gap plays the ride there and back, and then again. For the way back, it uses a recorded ride in the other direction between the same stations; if there is none, it plays the ride backward.
+A ride is a list of station stops and runs between stations, with one measurement for each second: either no service (the phone's HTTPS probe failed: an error, or no data for 4 seconds), or the delay that the proxy adds in each direction (half the round trip that the phone measured). Train-Gap plays the ride there and back, and then again. For the way back, it uses a recorded ride in the other direction between the same stations; if there is none, it plays the ride backward.
 
 Without service, nothing fails and nothing is dropped. Reads, writes, and new connections wait until service comes back, as TCP does in a tunnel. DNS lookups that the proxy does (for HTTP clients, and SOCKS5 clients that send host names) wait too. Your app's own timeouts decide what fails.
+
+HTTPS stays encrypted. Train-Gap passes it through (HTTP CONNECT or SOCKS5) and does not read it, so there is no certificate to install.
 
 UDP does not resend, so the relay drops each datagram that meets no service, as the phone would. With service, each datagram waits the delay once in each direction, in order.
 
 ## Rides
 
-The rides are in [`rides/`](rides/), one small JSON file each. There are few so far; more come as they are recorded. They are recorded with [Train-Gap Recorder](https://github.com/nikokozak/train-gap-recorder), an iPhone app; [docs/recordings.md](docs/recordings.md) explains how a recording becomes a ride. A ride file keeps the line, the stations, the month, the carrier, and the measurements. It leaves out the day and time, your device, and your location.
+The rides are in [`rides/`](rides/), one small JSON file each. There are few so far: the 3 (Hoyt St and Nostrand Av, both ways), the A (Hoyt-Schermerhorn Sts to 42 St), and the F (York St to 42 St). More come as they are recorded. They are recorded with [Train-Gap Recorder](https://github.com/nikokozak/train-gap-recorder), an iPhone app; [docs/recordings.md](docs/recordings.md) explains how a recording becomes a ride. A ride file keeps the line, the stations, the month, the carrier, and the measurements. It leaves out the day and time, your device, and your location.
 
 ## Compared with other tools
 
 - **Toxiproxy** injects faults that you configure, for one upstream at a time. Train-Gap is a forward proxy for all of an app's traffic, and the faults come from a real ride.
 - **Network Link Conditioner** (macOS) and **tc netem** (Linux) shape the whole machine with a fixed profile. Train-Gap changes over time, affects only the traffic that you send to it, and changes no system settings.
+- **Chrome DevTools** throttling applies a fixed profile, or offline, to one browser tab. Train-Gap works for any client, and the conditions change through the ride.
 
 ## Limits
 
 - Only lines and stations that someone recorded.
+- Each ride is one trip on one phone and one carrier. Service changes with the carrier, the time of day, and the train.
+- No measured bandwidth. The recordings measure delay, not throughput. The proxy adds the delay to each chunk of data that it reads or writes (not to each packet), so a large download is slower than on your connection, but not at a rate that anyone measured. To test a slow link, use Network Link Conditioner or tc together with Train-Gap.
 - UDP goes around Train-Gap unless you relay it with `--udp`, one destination per port. Without the relay, an app that uses UDP (HTTP/3, WebRTC calls, games) has full service in every tunnel. WebRTC chooses its peer addresses itself, so `--udp` cannot relay a call.
 - The rides have no packet loss for weak signal yet: in each second, a UDP datagram is either delayed or dropped.
 - Only clients that use a proxy. Go's HTTP client never proxies `localhost`, and most clients skip hosts in `NO_PROXY`.
-- The delay applies to each chunk of data that the proxy reads or writes, not to each packet.
 
 ## License
 
