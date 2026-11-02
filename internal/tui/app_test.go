@@ -104,7 +104,7 @@ func TestRideListSwitchesTheRide(t *testing.T) {
 
 func startTestProxy(t *testing.T) *proxy.Server {
 	t.Helper()
-	proxyServer := proxy.NewServer(0, func() sim.Condition { return sim.Condition{IsConnected: true} })
+	proxyServer := proxy.NewServer(proxy.LocalHost, 0, func() sim.Condition { return sim.Condition{IsConnected: true} })
 	if err := proxyServer.Start(); err != nil {
 		t.Fatal(err)
 	}

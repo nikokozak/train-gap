@@ -1,6 +1,8 @@
 package proxy
 
 import (
+	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -23,7 +25,7 @@ func switchableCondition() (func() sim.Condition, *atomic.Bool) {
 
 func startProxy(t *testing.T, currentCondition func() sim.Condition) *Server {
 	t.Helper()
-	server := NewServer(0, currentCondition)
+	server := NewServer(LocalHost, 0, currentCondition)
 	if err := server.Start(); err != nil {
 		t.Fatalf("Start() error: %v", err)
 	}
@@ -185,5 +187,136 @@ func TestHTTPProxy(t *testing.T) {
 	}
 	if connections := server.GetStats().Connections; connections < 2 {
 		t.Fatalf("proxy saw %d connections; want both requests to go through it", connections)
+	}
+}
+
+// network builds an interface address as net.InterfaceAddrs reports it: the host's own address
+// with its network's mask.
+func network(t *testing.T, cidr string) *net.IPNet {
+	t.Helper()
+	address, parsed, err := net.ParseCIDR(cidr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed.IP = address
+	return parsed
+}
+
+func TestFirstPrivateIPv4(t *testing.T) {
+	tests := []struct {
+		name      string
+		addresses []string
+		want      string
+	}{
+		{"Wi-Fi after loopback and IPv6", []string{"127.0.0.1/8", "fe80::1/64", "192.168.1.23/24"}, "192.168.1.23/24"},
+		{"a public address is not on the local network", []string{"203.0.113.5/24", "10.0.0.7/8"}, "10.0.0.7/8"},
+		{"none", []string{"127.0.0.1/8"}, ""},
+	}
+	for _, test := range tests {
+		var addresses []net.Addr
+		for _, cidr := range test.addresses {
+			addresses = append(addresses, network(t, cidr))
+		}
+		got := ""
+		if found := firstPrivateIPv4(addresses); found != nil {
+			got = found.String()
+		}
+		if got != test.want {
+			t.Errorf("%s: firstPrivateIPv4() = %q; want %q", test.name, got, test.want)
+		}
+	}
+}
+
+func TestIsWiFiOrEthernet(t *testing.T) {
+	for name, want := range map[string]bool{
+		"en0": true, "eth0": true, "enp3s0": true, "wlan0": true, "wlp2s0": true, "Wi-Fi": true, "Ethernet 2": true,
+		"lo0": false, "utun3": false, "tun0": false, "bridge100": false, "docker0": false, "awdl0": false,
+	} {
+		if got := isWiFiOrEthernet(name); got != want {
+			t.Errorf("isWiFiOrEthernet(%q) = %v; want %v", name, got, want)
+		}
+	}
+}
+
+// With --lan, only this computer and its Wi-Fi or Ethernet network may connect.
+func TestIsAllowedClient(t *testing.T) {
+	onLAN := &Server{localNetwork: network(t, "192.168.1.23/24")}
+	localOnly := &Server{}
+	tests := []struct {
+		server *Server
+		client string
+		want   bool
+	}{
+		{onLAN, "127.0.0.1", true},
+		{onLAN, "192.168.1.50", true},
+		{onLAN, "10.8.0.2", false}, // A VPN peer.
+		{onLAN, "203.0.113.5", false},
+		{localOnly, "127.0.0.1", true},
+		{localOnly, "192.168.1.50", false},
+	}
+	for _, test := range tests {
+		address := &net.TCPAddr{IP: net.ParseIP(test.client), Port: 50000}
+		if got := test.server.isAllowedClient(address); got != test.want {
+			t.Errorf("localNetwork %v, client %s: allowed %v; want %v", test.server.localNetwork, test.client, got, test.want)
+		}
+	}
+}
+
+// A device on the network cannot reach this computer's localhost through the proxy; this computer can.
+func TestRemoteClientCannotReachLocalhost(t *testing.T) {
+	destination, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer destination.Close()
+	go func() {
+		for {
+			conn, err := destination.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+	server := NewServer(LocalHost, 0, func() sim.Condition { return sim.Condition{IsConnected: true} })
+	tests := []struct {
+		client    net.Addr
+		isRefused bool
+	}{
+		{&net.TCPAddr{IP: net.ParseIP("192.168.1.50"), Port: 50000}, true},
+		{&net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 50000}, false},
+		{nil, true}, // No client recorded: refused, not allowed.
+	}
+	for _, test := range tests {
+		conn, err := server.shapedDial(withClient(context.Background(), test.client), "tcp", destination.Addr().String())
+		if conn != nil {
+			_ = conn.Close()
+		}
+		if isRefused := errors.Is(err, errLocalhostRefused); isRefused != test.isRefused {
+			t.Errorf("client %v: refused %v (error %v); want refused %v", test.client, isRefused, err, test.isRefused)
+		}
+	}
+}
+
+// A connection that this computer opened to its localhost stays open for reuse. A device on the
+// network asking for the same address must not get it: reuse would skip the destination check.
+func TestNetworkClientCannotReuseALocalhostConnection(t *testing.T) {
+	destination := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(writer, "private")
+	}))
+	defer destination.Close()
+	server := startProxy(t, func() sim.Condition { return sim.Condition{IsConnected: true} })
+	statusFor := func(client string) int {
+		recorder := httptest.NewRecorder()
+		proxyRequest := httptest.NewRequest(http.MethodGet, destination.URL, nil)
+		clientAddress := &net.TCPAddr{IP: net.ParseIP(client), Port: 50000}
+		server.httpServer.Handler.ServeHTTP(recorder, proxyRequest.WithContext(withClient(proxyRequest.Context(), clientAddress)))
+		return recorder.Code
+	}
+	if status := statusFor("127.0.0.1"); status != http.StatusOK {
+		t.Fatalf("this computer: status %d; want 200", status)
+	}
+	if status := statusFor("192.168.1.50"); status != http.StatusBadGateway {
+		t.Fatalf("a device on the network, after this computer: status %d; want 502", status)
 	}
 }

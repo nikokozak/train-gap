@@ -56,7 +56,7 @@ curl --http3-only --connect-to example.com:443:127.0.0.1:4433 https://example.co
 
 Use this for HTTP/3 (QUIC), games, voice, and your own UDP protocols: any client where you can set the server address. `--udp` can be given more than once. With `run`, give curl `--noproxy '*'`: curl does not send HTTP/3 through a proxy.
 
-Flags for both modes: `--line`, `--ride`, `--speed` (0.1 to 10, 1 is real time), `--manual` (start paused), `--port`, `--udp`.
+Flags for both modes: `--line`, `--ride`, `--speed` (0.1 to 10, 1 is real time), `--manual` (start paused), `--port`, `--udp`, `--lan` (also accept devices on your network; see "A phone app" below).
 
 ## Connect your app
 
@@ -80,7 +80,11 @@ open -na "Google Chrome" --args --user-data-dir=/tmp/train-gap-chrome \
 
 Chrome does not send `localhost` through a proxy unless the bypass list has `<-loopback>`. Without it, a dev server on your machine, and the API calls to it, skip the ride. The separate profile keeps your other tabs off the ride.
 
-**A phone app.** The iOS Simulator uses the Mac's proxy settings: set the web proxy and the secure web proxy to `127.0.0.1:1080` in System Settings → Network → Details → Proxies. This puts the Mac's other apps on the ride too, so turn it off after. Start the Android emulator with `-http-proxy http://127.0.0.1:1080`. A real phone cannot connect, because Train-Gap listens on `127.0.0.1` only.
+**A phone app.** Start Train-Gap with `--lan`, so that a phone on the same Wi-Fi network can use it. The terminal view shows the address, for example `http://192.168.1.23:1080`. On the phone, set the Wi-Fi network's proxy to that address and port: on iOS, Settings → Wi-Fi → ⓘ → Configure Proxy → Manual; on Android, the Wi-Fi network's settings → Proxy → Manual. Apps that use the platform's HTTP stack (URLSession on iOS, OkHttp on Android) then ride. Flutter's `HttpClient` does not use the system proxy; set it with `findProxy`.
+
+With `--lan`, Train-Gap accepts devices on the same Wi-Fi or Ethernet network, over IPv4. Through it, they can reach anything your computer can, including a VPN, but not your computer's localhost. Use it on a network that you trust. If the macOS firewall is on, allow train-gap to accept incoming connections. Guest networks that keep devices apart block the phone. Train-Gap uses the first Wi-Fi or Ethernet connection that it finds; if your computer is on two networks, or shares its connection with Internet Sharing, the phone can be on the other one, so turn that connection off.
+
+Simulators and emulators run on your computer, so they need no `--lan`. The iOS Simulator uses the Mac's proxy settings: set the web proxy and the secure web proxy to `127.0.0.1:1080` in System Settings → Network → Details → Proxies. This puts the Mac's other apps on the ride too, so turn it off after. Start the Android emulator with `-http-proxy http://127.0.0.1:1080`.
 
 **UDP.** A proxy carries TCP only. For HTTP/3, games, or voice, point the app's server address at a `--udp` port (see "Relay UDP" above).
 

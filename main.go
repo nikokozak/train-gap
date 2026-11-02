@@ -49,6 +49,7 @@ Examples:
   train-gap --line 3 --speed 4              # a random 3-train ride, four times real time
   train-gap run --speed 4 -- npm test       # run your tests on a ride
   train-gap --ride session.ndjson           # your own recording from the iPhone recorder
+  train-gap --lan                           # a phone on the same Wi-Fi can use the proxy
   curl --proxy http://localhost:1080 https://example.com
   train-gap --udp 8053=1.1.1.1:53           # then: dig @127.0.0.1 -p 8053 example.com
 `
@@ -60,10 +61,11 @@ type rideOptions struct {
 	port      *int
 	speed     *float64
 	isPaused  *bool
+	isOnLAN   *bool
 	udpRelays *[]udpRelay
 }
 
-// udpRelay is one --udp flag: datagrams to 127.0.0.1:port go to destination.
+// udpRelay is one --udp flag: datagrams to port (on 127.0.0.1, or with --lan, every interface) go to destination.
 type udpRelay struct {
 	port        int
 	destination string // host:port
@@ -76,6 +78,7 @@ func addRideFlags(flags *flag.FlagSet, defaultPort int) rideOptions {
 		port:      flags.Int("port", defaultPort, "proxy port, SOCKS5 and HTTP (0 picks a free port)"),
 		speed:     flags.Float64("speed", 1.0, "simulation speed, 0.1 to 10 (1 is real time)"),
 		isPaused:  flags.Bool("manual", false, "start paused; press n to step through stops and runs"),
+		isOnLAN:   flags.Bool("lan", false, "also accept phones and other devices on this computer's Wi-Fi or Ethernet network; they can reach what it can, except its localhost"),
 		udpRelays: &[]udpRelay{},
 	}
 	flags.Func("udp", "relay UDP from 127.0.0.1:PORT to HOST:PORT through the ride, given as `PORT=HOST:PORT` (repeatable)", func(value string) error {
@@ -104,7 +107,11 @@ func parseUDPRelay(value string) (udpRelay, error) {
 
 // startProxy starts the proxy and the UDP relays for the ride.
 func (options rideOptions) startProxy(ride *sim.Ride) (*proxy.Server, error) {
-	proxyServer := proxy.NewServer(*options.port, ride.Condition)
+	host := proxy.LocalHost
+	if *options.isOnLAN {
+		host = proxy.AllInterfaces
+	}
+	proxyServer := proxy.NewServer(host, *options.port, ride.Condition)
 	if err := proxyServer.Start(); err != nil {
 		return nil, fmt.Errorf("starting proxy: %w", err)
 	}
@@ -289,8 +296,15 @@ func runCommand(arguments []string) int {
 	}
 
 	fmt.Fprintf(os.Stderr, "train-gap: riding %s; proxy %s\n", describeRide(chosen), proxyURL)
+	if *options.isOnLAN {
+		fmt.Fprintf(os.Stderr, "train-gap: on your network at %s\n", proxyServer.URL())
+	}
+	udpHost := "127.0.0.1"
+	if address := proxyServer.NetworkAddress(); address != "" {
+		udpHost = address
+	}
 	for _, relay := range *options.udpRelays {
-		fmt.Fprintf(os.Stderr, "train-gap: UDP 127.0.0.1:%d -> %s\n", relay.port, relay.destination)
+		fmt.Fprintf(os.Stderr, "train-gap: UDP %s:%d -> %s\n", udpHost, relay.port, relay.destination)
 	}
 	stopLogging := make(chan struct{})
 	go logRide(ride, os.Stderr, stopLogging)

@@ -35,7 +35,7 @@ func startUDPEchoServer(t *testing.T) *net.UDPAddr {
 func startUDPClient(t *testing.T, currentCondition func() sim.Condition) (*net.UDPConn, *Server, *net.UDPAddr) {
 	t.Helper()
 	echoAddress := startUDPEchoServer(t)
-	server := NewServer(0, currentCondition)
+	server := NewServer(LocalHost, 0, currentCondition)
 	t.Cleanup(func() { _ = server.Stop() })
 	port, err := server.RelayUDP(0, echoAddress.String())
 	if err != nil {
@@ -128,6 +128,47 @@ func TestUDPRelayKeepsOrder(t *testing.T) {
 	for _, want := range []string{"first", "second"} {
 		if reply := readReply(t, client, 2*time.Second); reply != want {
 			t.Fatalf("reply %q; want %q", reply, want)
+		}
+	}
+}
+
+// A relay to localhost takes datagrams from this computer only; other relays also from the network.
+func TestUDPRelayAcceptsClient(t *testing.T) {
+	server := &Server{localNetwork: &net.IPNet{IP: net.ParseIP("192.168.1.23"), Mask: net.CIDRMask(24, 32)}}
+	tests := []struct {
+		isLocalhostDestination bool
+		client                 string
+		want                   bool
+	}{
+		{false, "127.0.0.1", true},
+		{false, "192.168.1.50", true},
+		{false, "10.8.0.2", false},
+		{true, "127.0.0.1", true},
+		{true, "192.168.1.50", false},
+	}
+	for _, test := range tests {
+		relay := &udpRelay{server: server, isLocalhostDestination: test.isLocalhostDestination}
+		if got := relay.acceptsClient(&net.UDPAddr{IP: net.ParseIP(test.client), Port: 50000}); got != test.want {
+			t.Errorf("localhost destination %v, client %s: accepted %v; want %v", test.isLocalhostDestination, test.client, got, test.want)
+		}
+	}
+}
+
+// Every way to name this computer makes a relay to localhost, including no host at all: a dial
+// to ":53" goes to this computer.
+func TestUDPRelayToLocalhost(t *testing.T) {
+	server := NewServer(LocalHost, 0, func() sim.Condition { return sim.Condition{IsConnected: true} })
+	t.Cleanup(func() { _ = server.Stop() })
+	for destination, want := range map[string]bool{
+		":53": true, "127.0.0.1:53": true, "localhost:53": true, "[::1]:53": true, "0.0.0.0:53": true,
+		"1.1.1.1:53": false,
+	} {
+		if _, err := server.RelayUDP(0, destination); err != nil {
+			t.Fatalf("RelayUDP(%q): %v", destination, err)
+		}
+		relay := server.udpRelays[len(server.udpRelays)-1]
+		if relay.isLocalhostDestination != want {
+			t.Errorf("destination %q: localhost %v; want %v", destination, relay.isLocalhostDestination, want)
 		}
 	}
 }

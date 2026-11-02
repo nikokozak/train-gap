@@ -24,7 +24,7 @@ const datagramQueueLength = 1024
 // that client opens a new one. Linux keeps a UDP mapping for 120 s (nf_conntrack_udp_timeout_stream).
 const udpFlowIdleTimeout = 2 * time.Minute
 
-// RelayUDP forwards UDP datagrams between 127.0.0.1:port (0 picks a free port) and destination
+// RelayUDP forwards UDP datagrams between the proxy's host on port (0 picks a free port) and destination
 // (host:port), applying the condition, until Stop. It returns the port. Point a UDP client, for
 // example a game, a voice client, or an HTTP/3 client, at the port.
 //
@@ -37,16 +37,17 @@ func (s *Server) RelayUDP(port int, destination string) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("UDP destination %s: %w", destination, err)
 	}
-	listener, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})
+	listener, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP(s.host), Port: port}) // IPv4 only, as for TCP.
 	if err != nil {
 		return 0, fmt.Errorf("failed to listen on UDP port %d: %w", port, err)
 	}
 	relay := &udpRelay{
-		server:             s,
-		listener:           listener,
-		destinationName:    destination,
-		destinationAddress: destinationAddress,
-		flows:              map[string]*udpFlow{},
+		server:                 s,
+		listener:               listener,
+		destinationName:        destination,
+		destinationAddress:     destinationAddress,
+		isLocalhostDestination: isLocalhost(destinationAddress.IP),
+		flows:                  map[string]*udpFlow{},
 	}
 	s.mu.Lock()
 	s.udpRelays = append(s.udpRelays, relay)
@@ -62,6 +63,9 @@ type udpRelay struct {
 	listener           *net.UDPConn
 	destinationName    string // As given, for the request log.
 	destinationAddress *net.UDPAddr
+	// A destination on this computer's localhost takes datagrams from this computer only, as
+	// refuseLoopback does for TCP.
+	isLocalhostDestination bool
 
 	mu    sync.Mutex
 	flows map[string]*udpFlow // By client address.
@@ -90,6 +94,9 @@ func (relay *udpRelay) readFromClients() {
 		if err != nil {
 			continue // An error from one datagram, for example an ICMP report; the next may succeed.
 		}
+		if !relay.acceptsClient(clientAddress) {
+			continue // Not this computer or its network, or a device on the network asking for localhost.
+		}
 		flow, err := relay.flowFor(clientAddress)
 		if err != nil {
 			continue // The socket to the destination could not open: the datagram is lost, as UDP allows.
@@ -97,6 +104,15 @@ func (relay *udpRelay) readFromClients() {
 		flow.lastFromClient.Store(time.Now().UnixNano())
 		flow.toDestination.send(buffer[:size])
 	}
+}
+
+// acceptsClient takes datagrams from this computer, and with --lan, from its network; for a
+// destination on localhost, from this computer only.
+func (relay *udpRelay) acceptsClient(clientAddress *net.UDPAddr) bool {
+	if relay.isLocalhostDestination && !clientAddress.IP.IsLoopback() {
+		return false
+	}
+	return relay.server.isAllowedClient(clientAddress)
 }
 
 // flowFor returns the client's flow, and opens it on the client's first datagram.

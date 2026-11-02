@@ -174,7 +174,7 @@ func (m Model) View() string {
 // viewSummaryLine is the whole view in a pane too small for the panel.
 func (m Model) viewSummaryLine() string {
 	condition := m.ride.Condition()
-	summary := fmt.Sprintf("%s %s  localhost:%d", m.line.ID, strings.ToUpper(condition.Describe()), m.proxyServer.Port())
+	summary := fmt.Sprintf("%s %s  %s", m.line.ID, strings.ToUpper(condition.Describe()), strings.TrimPrefix(m.proxyServer.URL(), "http://"))
 	return fitWidth(summary, m.width)
 }
 
@@ -444,7 +444,7 @@ func formatBytes(byteCount int64) string {
 
 // viewFooter shows the proxy address, the mode, and the keys.
 func (m Model) viewFooter(width int) []string {
-	address := paint(colorDim, "proxy ") + paint(colorText, fmt.Sprintf("http://localhost:%d", m.proxyServer.Port()))
+	address := paint(colorDim, "proxy ") + paint(colorText, m.proxyServer.URL())
 
 	var modes []string
 	if m.ride.IsPaused() {
