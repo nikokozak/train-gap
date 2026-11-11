@@ -60,3 +60,22 @@ func TestUDPStatsBetween(t *testing.T) {
 		}
 	}
 }
+
+// A complete probe is fast but has no speed; a cut-off probe with data has one; others count neither.
+func TestDownloadStatsOf(t *testing.T) {
+	milliseconds := func(value int64) *int64 { return &value }
+	probes := []recording.DownloadProbe{
+		{Outcome: recording.DownloadComplete, BytesReceived: 2_000_000, FirstByteMS: milliseconds(80), DurationMS: 400},
+		{Outcome: recording.DownloadCutOff, BytesReceived: 250_000, FirstByteMS: milliseconds(0), DurationMS: 2_000},   // 1000 kbit/s
+		{Outcome: recording.DownloadCutOff, BytesReceived: 50_000, FirstByteMS: milliseconds(400), DurationMS: 2_000},  // 250 kbit/s
+		{Outcome: recording.DownloadCutOff, BytesReceived: 1_000_000, FirstByteMS: milliseconds(0), DurationMS: 2_000}, // 4000 kbit/s
+		{Outcome: recording.DownloadError, Error: "URLError -1009"},
+	}
+	stats := downloadStatsOf(probes)
+	if stats.DownloadProbes != 5 || stats.DownloadComplete != 1 || stats.DownloadMeasured != 3 {
+		t.Fatalf("stats = %+v; want 5 probes, 1 complete, 3 measured", stats)
+	}
+	if *stats.DownloadKbpsP50 != 1_000 || *stats.DownloadKbpsMin != 250 {
+		t.Fatalf("p50 %d, slowest %d kbit/s; want 1000, 250", *stats.DownloadKbpsP50, *stats.DownloadKbpsMin)
+	}
+}

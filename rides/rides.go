@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -40,6 +41,13 @@ type Phase struct {
 	// One value per second: the delay the proxy adds in each direction, in milliseconds (half the
 	// measured round trip), or NoService.
 	DelayMS []int `json:"delay_ms"`
+	// One value per second, as DelayMS: the download speed that the phone measured, in kbit/s, or
+	// 0 for no limit (the link was faster than the probe can tell, or nothing was measured). Nil in
+	// rides recorded without download probes: no limit.
+	DownloadKbps []int `json:"download_kbps,omitempty"`
+	// One value per second, as DelayMS: the share of UDP requests that got no reply, 0 to 100.
+	// Nil in rides recorded without UDP probes: no loss.
+	UDPLossPercent []int `json:"udp_loss_percent,omitempty"`
 }
 
 // NoService marks a second in which the probe failed.
@@ -153,8 +161,30 @@ func Parse(name string, data []byte) (Ride, error) {
 		if phase.isStop() == isRun || len(phase.DelayMS) == 0 {
 			return Ride{}, fmt.Errorf("phase %d: want a station or a from and to, and at least one second", index)
 		}
+		if err := checkPerSecond(phase.DownloadKbps, len(phase.DelayMS), 0, math.MaxInt32); err != nil {
+			return Ride{}, fmt.Errorf("phase %d: download_kbps: %w", index, err)
+		}
+		if err := checkPerSecond(phase.UDPLossPercent, len(phase.DelayMS), 0, 100); err != nil {
+			return Ride{}, fmt.Errorf("phase %d: udp_loss_percent: %w", index, err)
+		}
 	}
 	return ride, nil
+}
+
+// checkPerSecond accepts nil (not measured), or one value per second within [minimum, maximum].
+func checkPerSecond(values []int, secondCount, minimum, maximum int) error {
+	if values == nil {
+		return nil
+	}
+	if len(values) != secondCount {
+		return fmt.Errorf("%d values for %d seconds", len(values), secondCount)
+	}
+	for second, value := range values {
+		if value < minimum || value > maximum {
+			return fmt.Errorf("second %d: %d is not within %d to %d", second, value, minimum, maximum)
+		}
+	}
+	return nil
 }
 
 // Encode writes a ride file with one phase per line, so a diff shows which phases changed.
@@ -221,10 +251,22 @@ func reversed(ride Ride) Ride {
 	backward := ride
 	backward.Phases = make([]Phase, len(ride.Phases))
 	for index, phase := range ride.Phases {
-		delays := slices.Clone(phase.DelayMS)
-		slices.Reverse(delays)
-		backward.Phases[len(ride.Phases)-1-index] = Phase{StationID: phase.StationID, FromID: phase.ToID, ToID: phase.FromID, DelayMS: delays}
+		backward.Phases[len(ride.Phases)-1-index] = Phase{
+			StationID:      phase.StationID,
+			FromID:         phase.ToID,
+			ToID:           phase.FromID,
+			DelayMS:        reversedSeconds(phase.DelayMS),
+			DownloadKbps:   reversedSeconds(phase.DownloadKbps),
+			UDPLossPercent: reversedSeconds(phase.UDPLossPercent),
+		}
 	}
+	return backward
+}
+
+// reversedSeconds is a per-second list backward; nil stays nil (not measured).
+func reversedSeconds(values []int) []int {
+	backward := slices.Clone(values)
+	slices.Reverse(backward)
 	return backward
 }
 
@@ -257,17 +299,30 @@ func toPhases(ride Ride, line *lines.Line, source string) ([]sim.Phase, error) {
 		if phase.Kind == sim.Running && (phase.ToIndex-phase.FromIndex)*(phase.ToIndex-phase.FromIndex) != 1 {
 			return nil, fmt.Errorf("the run %s -> %s does not join neighbouring stations", ridePhase.FromID, ridePhase.ToID)
 		}
-		for _, delayMS := range ridePhase.DelayMS {
-			phase.Recorded = append(phase.Recorded, condition(delayMS))
+		for second, delayMS := range ridePhase.DelayMS {
+			phase.Recorded = append(phase.Recorded, condition(delayMS, valueAt(ridePhase.DownloadKbps, second), valueAt(ridePhase.UDPLossPercent, second)))
 		}
 		phases = append(phases, phase)
 	}
 	return phases, nil
 }
 
-func condition(delayMS int) sim.Condition {
+func condition(delayMS, downloadKbps, udpLossPercent int) sim.Condition {
 	if delayMS == NoService {
 		return sim.Condition{IsConnected: false}
 	}
-	return sim.Condition{IsConnected: true, Latency: time.Duration(delayMS) * time.Millisecond}
+	return sim.Condition{
+		IsConnected:            true,
+		Latency:                time.Duration(delayMS) * time.Millisecond,
+		DownloadBytesPerSecond: int64(downloadKbps) * 1000 / 8,
+		UDPLossFraction:        float64(udpLossPercent) / 100,
+	}
+}
+
+// valueAt is values[second], or 0 (no limit, no loss) for a ride recorded without them.
+func valueAt(values []int, second int) int {
+	if second < len(values) {
+		return values[second]
+	}
+	return 0
 }

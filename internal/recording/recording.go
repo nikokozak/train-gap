@@ -31,6 +31,20 @@ type SessionStart struct {
 	RouteStations []RouteStation `json:"route_stations"`
 	// The STUN server for udp_probe events (host:port). Empty in recordings without them.
 	UDPProbeServer string `json:"udp_probe_server"`
+	// How download_probe events were measured. Nil when the recording has none: before
+	// 2026-11-05, or with the probe turned off.
+	DownloadProbe *DownloadProbeSettings `json:"download_probe"`
+}
+
+// DownloadProbeSettings are the recorder's download probe settings (DownloadProber in the app).
+type DownloadProbeSettings struct {
+	URL       string `json:"url"`
+	ByteLimit int64  `json:"byte_limit"`
+	// How long the response may take. Zero in recordings before 2026-11-11, where TimeLimitMS
+	// covered the response and the body together.
+	ResponseTimeLimitMS int64 `json:"response_time_limit_ms"`
+	TimeLimitMS         int64 `json:"time_limit_ms"` // How long the body may run after the response.
+	IntervalMS          int64 `json:"interval_ms"`
 }
 
 // RouteStation is one station of the route, by GTFS stop ID.
@@ -73,6 +87,34 @@ type UDPProbe struct {
 	TMS        int64    `json:"t_ms"`
 	IntervalMS int64    `json:"interval_ms"`
 	RTTMS      []*int64 `json:"rtt_ms"`
+}
+
+// DownloadProbe is one `download_probe` event: a download of up to ByteLimit bytes that the
+// recorder stops at TimeLimitMS. Recorder builds from 2026-11-05 write them, every IntervalMS.
+type DownloadProbe struct {
+	TMS           int64  `json:"t_ms"`
+	BytesReceived int64  `json:"bytes_received"`
+	FirstByteMS   *int64 `json:"first_byte_ms"` // When the response arrived, from TMS. Nil when none did.
+	DurationMS    int64  `json:"duration_ms"`
+	Outcome       string `json:"outcome"` // DownloadComplete, DownloadCutOff, or DownloadError.
+	Error         string `json:"error"`
+}
+
+// Download probe outcomes.
+const (
+	DownloadComplete = "complete" // All bytes arrived in time: the link was at least ByteLimit per TimeLimitMS.
+	DownloadCutOff   = "cut_off"  // The time limit stopped it: the bytes over the time are the speed.
+	DownloadError    = "error"    // It failed, for example without service.
+)
+
+// KilobitsPerSecond is the measured speed: the bytes over the time after the response arrived.
+// It is false unless the time limit cut the probe off with data: a probe that finished was faster
+// than it can tell, and one with no data measured nothing. The recorder's screen uses the same rule.
+func (probe DownloadProbe) KilobitsPerSecond() (int64, bool) {
+	if probe.Outcome != DownloadCutOff || probe.FirstByteMS == nil || probe.BytesReceived <= 0 || probe.DurationMS <= *probe.FirstByteMS {
+		return 0, false
+	}
+	return probe.BytesReceived * 8 / (probe.DurationMS - *probe.FirstByteMS), true // Bits per millisecond are kbit/s.
 }
 
 // Mark is a `mark` event: the rider tapped a mark button (optional).
@@ -121,14 +163,15 @@ type LegacyMarker struct {
 
 // Recording is one ride file.
 type Recording struct {
-	Start         SessionStart
-	Samples       []Sample
-	Motion        []MotionBatch
-	UDPProbes     []UDPProbe
-	Marks         []Mark
-	End           SessionEnd
-	Notes         []Note         // Added after the ride, oldest first.
-	LegacyMarkers []LegacyMarker // Undo events are already applied.
+	Start          SessionStart
+	Samples        []Sample
+	Motion         []MotionBatch
+	UDPProbes      []UDPProbe
+	DownloadProbes []DownloadProbe
+	Marks          []Mark
+	End            SessionEnd
+	Notes          []Note         // Added after the ride, oldest first.
+	LegacyMarkers  []LegacyMarker // Undo events are already applied.
 	// Lines that are not JSON, for example the last line of a ride cut off by a crash. They are skipped.
 	DamagedLines int
 }
@@ -185,6 +228,9 @@ func Read(path string) (Recording, error) {
 		case "udp_probe":
 			recording.UDPProbes = append(recording.UDPProbes, UDPProbe{})
 			target = &recording.UDPProbes[len(recording.UDPProbes)-1]
+		case "download_probe":
+			recording.DownloadProbes = append(recording.DownloadProbes, DownloadProbe{})
+			target = &recording.DownloadProbes[len(recording.DownloadProbes)-1]
 		case "mark":
 			recording.Marks = append(recording.Marks, Mark{})
 			target = &recording.Marks[len(recording.Marks)-1]

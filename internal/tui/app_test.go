@@ -121,3 +121,20 @@ func testRide(t *testing.T, chosen rides.Ride) *sim.Ride {
 	}
 	return sim.NewRide(line, timeline)
 }
+
+func TestEffectText(t *testing.T) {
+	tests := []struct {
+		condition sim.Condition
+		want      string
+	}{
+		{sim.Condition{IsConnected: false}, "connections wait"},
+		{sim.Condition{IsConnected: true, Latency: 38 * time.Millisecond}, "+38 ms each way"},
+		{sim.Condition{IsConnected: true, Latency: 600 * time.Millisecond, DownloadBytesPerSecond: 50_000}, "+600 ms each way · 400 kbit/s down"},
+		{sim.Condition{IsConnected: true, Latency: 40 * time.Millisecond, DownloadBytesPerSecond: 150_000}, "+40 ms each way · 1.2 Mbit/s down"},
+	}
+	for _, test := range tests {
+		if got := effectText(test.condition); got != test.want {
+			t.Errorf("effectText(%+v) = %q; want %q", test.condition, got, test.want)
+		}
+	}
+}

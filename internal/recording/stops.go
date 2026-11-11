@@ -2,6 +2,7 @@ package recording
 
 import (
 	"math"
+	"slices"
 	"sort"
 )
 
@@ -20,6 +21,9 @@ import (
 //   - Walking. A rider who walks is not on the train. The ride lies between walks: only the first
 //     stop (walking to the train) and the last stop (walking off it, before a late Stop tap) can
 //     contain walking, and the ride file leaves those walks out.
+//   - Station marks, when the rider tapped them. A run never contains one (beyond markToleranceMS
+//     of its ends), so each mark falls in a stop. They outweigh tunnel gaps, which a station with
+//     weak service can fake. Without an end station ("Not sure"), they also give the run count.
 //
 // segmentRide picks the stops that fit both kinds of evidence best over the whole ride. When the
 // number of tunnel gaps equals the number of segments, each segment must contain exactly one gap.
@@ -81,10 +85,11 @@ const markToleranceMS = 3000
 
 // Outcomes, written to the summary as stop_detection.status.
 const (
+	StatusMarked       = "marked"         // The rider's station marks place the stops: every stop between runs has one.
 	StatusMatched      = "matched"        // Tunnel gaps confirm the segment count; motion places the stops.
 	StatusMotionOnly   = "motion_only"    // Tunnel gaps did not match the count (wired tunnel, elevated track, express run). Check the stops.
-	StatusUnverified   = "unverified_end" // The rider chose "Not sure"; the tunnel gaps give the count.
-	StatusCountUnknown = "count_unknown"  // "Not sure", and the tunnel gaps do not give a count either.
+	StatusUnverified   = "unverified_end" // The rider chose "Not sure"; station marks or tunnel gaps give the count.
+	StatusCountUnknown = "count_unknown"  // "Not sure", and neither station marks nor tunnel gaps give a count.
 	StatusNoFit        = "no_fit"         // No split fits the time limits; check the end station.
 	StatusNoMotion     = "no_motion"      // The recording has no motion data.
 )
@@ -245,13 +250,14 @@ func findTunnelGaps(samples []Sample, endMS int64, settings Settings) []TimeSpan
 // segmentRide splits the ride into exactly segmentCount moving runs separated by stops, choosing
 // the split with the lowest total cost. The stops at the start and end may have any length; the
 // others last MinimumStopSeconds to maximumStopMS, and runs last MinimumSegmentSeconds to
-// maximumSegmentMS. Only the stops at the start and end contain walking. When tunnelGaps is not
-// nil, it has one gap per run, and run k must contain gap k. It returns nil when no split fits.
+// maximumSegmentMS. Only the stops at the start and end contain walking, and no run contains a
+// station mark (marks, in ms) beyond markToleranceMS of its ends. When tunnelGaps is not nil, it
+// has one gap per run, and run k must contain gap k. It returns nil when no split fits.
 //
 // This is a dynamic program over boundary seconds. For each run k and second t it keeps the best
 // cost of the ride up to "run k departs at t" and up to "run k arrives at t".
 // Time: runs x seconds x seconds within the duration limits.
-func segmentRide(seconds []SecondOfRide, segmentCount int, tunnelGaps []TimeSpan, settings Settings) []TimeSpan {
+func segmentRide(seconds []SecondOfRide, segmentCount int, tunnelGaps []TimeSpan, marks []int64, settings Settings) []TimeSpan {
 	secondCount := len(seconds)
 	if segmentCount < 1 || secondCount == 0 {
 		return nil
@@ -274,6 +280,22 @@ func segmentRide(seconds []SecondOfRide, segmentCount int, tunnelGaps []TimeSpan
 		if second.IsWalking {
 			walkPrefix[index+1]++
 		}
+	}
+	markPrefix := make([]int, secondCount+1) // Station marks in the seconds before each boundary.
+	for _, markMS := range marks {
+		index := sort.Search(secondCount, func(index int) bool { return seconds[index].StartMS+batchDurationMS > markMS })
+		if index < secondCount && seconds[index].StartMS <= markMS {
+			markPrefix[index+1]++
+		}
+	}
+	for index := range secondCount {
+		markPrefix[index+1] += markPrefix[index]
+	}
+	// A run may hold a mark only near its ends: the rider taps when the doors open.
+	const markToleranceSeconds = markToleranceMS / batchDurationMS
+	runHasMark := func(departure, arrival int) bool {
+		inner, outer := departure+markToleranceSeconds, arrival-markToleranceSeconds
+		return outer > inner && markPrefix[outer] > markPrefix[inner]
 	}
 
 	// With tunnel gaps, run k departs before gap k and after gap k-1, and arrives after gap k and before gap k+1.
@@ -348,8 +370,8 @@ func segmentRide(seconds []SecondOfRide, segmentCount int, tunnelGaps []TimeSpan
 			}
 			for departure := arrival; departure >= 0; departure-- {
 				runMS := boundaryMS(arrival) - boundaryMS(departure)
-				// An earlier departure only makes the run longer and keeps any walking in it.
-				if runMS > maximumSegmentMS || walkPrefix[arrival] > walkPrefix[departure] {
+				// An earlier departure only makes the run longer and keeps any walking or mark in it.
+				if runMS > maximumSegmentMS || walkPrefix[arrival] > walkPrefix[departure] || runHasMark(departure, arrival) {
 					break
 				}
 				if runMS < minimumSegmentMS {
@@ -405,7 +427,8 @@ type Detection struct {
 	MarksNearStops int
 }
 
-// DetectStops finds the runs between stations from the route, the end station, motion, and service.
+// DetectStops finds the runs between stations from the route, the end station, the rider's
+// station marks, motion, and service.
 func DetectStops(recording Recording, settings Settings) Detection {
 	if len(recording.Motion) == 0 {
 		return Detection{Status: StatusNoMotion}
@@ -415,6 +438,7 @@ func DetectStops(recording Recording, settings Settings) Detection {
 	endMS := recording.EndMS()
 	seconds := SecondsOfRide(recording, settings)
 	tunnelGaps := findTunnelGaps(recording.Samples, endMS, settings)
+	marks := stationMarkTimes(recording.Marks, endMS)
 	detection := Detection{TunnelGaps: len(tunnelGaps)}
 
 	route := recording.Start.RouteStations
@@ -425,32 +449,132 @@ func DetectStops(recording Recording, settings Settings) Detection {
 		}
 	}
 
-	switch {
-	case endPosition > 0 && len(tunnelGaps) == endPosition:
-		detection.Runs = segmentRide(seconds, endPosition, tunnelGaps, settings)
-		detection.Status = StatusMatched
-		if detection.Runs == nil {
-			// The gaps and the time limits disagree; fall back to motion and service alone.
-			detection.Runs = segmentRide(seconds, endPosition, nil, settings)
-			detection.Status = StatusMotionOnly
+	// The number of runs: from the end station; with "Not sure", one per marked stop (the rider
+	// tapped Station at every stop up to where they got off), and one per tunnel gap. A mark tapped
+	// by mistake (at the first platform, or twice at one stop) makes the marked count wrong, so the
+	// gap count is tried too, and a fit with a mark at every stop wins.
+	var counts []int
+	if endPosition > 0 {
+		counts = []int{endPosition}
+	} else {
+		markedStops, gapCount := markedStopCount(marks, settings), len(tunnelGaps)
+		if markedStops > 0 && markedStops < len(route) {
+			counts = append(counts, markedStops)
 		}
-	case endPosition > 0:
-		detection.Runs = segmentRide(seconds, endPosition, nil, settings)
-		detection.Status = StatusMotionOnly
-	case len(tunnelGaps) >= 1 && len(tunnelGaps) < len(route):
-		detection.Runs = segmentRide(seconds, len(tunnelGaps), tunnelGaps, settings)
-		detection.Status = StatusUnverified
-	default:
+		if gapCount >= 1 && gapCount < len(route) && gapCount != markedStops {
+			counts = append(counts, gapCount)
+		}
+	}
+	if len(counts) == 0 {
 		detection.Status = StatusCountUnknown
 		return detection
 	}
-	if detection.Runs == nil {
+
+	var best runFit
+	for _, count := range counts {
+		fit := fitRuns(seconds, count, tunnelGaps, marks, settings)
+		isMarked := fit.usedMarks && everyStopIsMarked(marks, fit.runs)
+		if fit.runs != nil && (best.runs == nil || isMarked) {
+			best = fit
+		}
+		if isMarked {
+			break
+		}
+	}
+	detection.Runs = best.runs
+	switch {
+	case detection.Runs == nil:
 		detection.Status = StatusNoFit
 		return detection
+	case best.usedMarks && everyStopIsMarked(marks, detection.Runs):
+		detection.Status = StatusMarked
+	case endPosition <= 0:
+		detection.Status = StatusUnverified
+	case best.usedGaps:
+		detection.Status = StatusMatched
+	default:
+		detection.Status = StatusMotionOnly
 	}
 	detection.Ride = rideSpan(seconds, detection.Runs, endMS)
 	detection.MarksNearStops = countMarksNearStops(recording.Marks, detection.Runs)
 	return detection
+}
+
+// runFit is one split of the ride into runs, and the evidence it used.
+type runFit struct {
+	runs                []TimeSpan
+	usedMarks, usedGaps bool
+}
+
+// fitRuns splits the ride into count runs. The strongest evidence first: the rider's marks, then
+// tunnel gaps that match the count, then motion and service alone. Evidence that fits no split is
+// dropped: a mark tapped mid-run, or a gap that a station with weak service made. No runs: nothing fits.
+func fitRuns(seconds []SecondOfRide, count int, tunnelGaps []TimeSpan, marks []int64, settings Settings) runFit {
+	gaps := tunnelGaps
+	if len(tunnelGaps) != count {
+		gaps = nil
+	}
+	var attempts []runFit // Here, usedMarks and usedGaps say which evidence to try.
+	if len(marks) > 0 && gaps != nil {
+		attempts = append(attempts, runFit{usedMarks: true, usedGaps: true})
+	}
+	if len(marks) > 0 {
+		attempts = append(attempts, runFit{usedMarks: true})
+	}
+	if gaps != nil {
+		attempts = append(attempts, runFit{usedGaps: true})
+	}
+	attempts = append(attempts, runFit{})
+	for _, attempt := range attempts {
+		var attemptMarks []int64
+		var attemptGaps []TimeSpan
+		if attempt.usedMarks {
+			attemptMarks = marks
+		}
+		if attempt.usedGaps {
+			attemptGaps = gaps
+		}
+		if runs := segmentRide(seconds, count, attemptGaps, attemptMarks, settings); runs != nil {
+			attempt.runs = runs
+			return attempt
+		}
+	}
+	return runFit{}
+}
+
+// stationMarkTimes returns when the rider tapped Station before the end of the ride, in order.
+func stationMarkTimes(marks []Mark, endMS int64) []int64 {
+	var times []int64
+	for _, mark := range marks {
+		if mark.IsStation() && mark.TMS <= endMS {
+			times = append(times, mark.TMS)
+		}
+	}
+	slices.Sort(times)
+	return times
+}
+
+// markedStopCount counts the stops that the rider marked: marks closer together than the shortest
+// run are taps at one stop.
+func markedStopCount(marks []int64, settings Settings) int {
+	count := 0
+	for index, markMS := range marks {
+		if index == 0 || markMS-marks[index-1] >= int64(settings.MinimumSegmentSeconds)*1000 {
+			count++
+		}
+	}
+	return count
+}
+
+// everyStopIsMarked reports a mark at every stop between two runs, within markToleranceMS.
+func everyStopIsMarked(marks []int64, runs []TimeSpan) bool {
+	for index := 1; index < len(runs); index++ {
+		stopStartMS, stopEndMS := runs[index-1].EndMS-markToleranceMS, runs[index].StartMS+markToleranceMS
+		if !slices.ContainsFunc(marks, func(markMS int64) bool { return markMS >= stopStartMS && markMS <= stopEndMS }) {
+			return false
+		}
+	}
+	return true
 }
 
 // rideSpan leaves out the walks before the first run and after the last (see Detection.Ride).

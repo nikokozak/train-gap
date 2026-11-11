@@ -9,7 +9,12 @@ import (
 // Condition is the network condition the proxy applies at one moment.
 type Condition struct {
 	IsConnected bool
-	Latency     time.Duration // Added one-way delay per chunk of data while connected.
+	Latency     time.Duration // Added one-way delay for each chunk of data while connected.
+	// The download speed that all connections share, as the phone's one radio link does, in
+	// bytes per second. 0 means no limit.
+	DownloadBytesPerSecond int64
+	// The share of UDP datagrams that the relay drops, from 0 to 1.
+	UDPLossFraction float64
 }
 
 // IsWeak reports a connection near a tunnel edge: it works, but slowly.

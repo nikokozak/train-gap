@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -318,5 +319,212 @@ func TestNetworkClientCannotReuseALocalhostConnection(t *testing.T) {
 	}
 	if status := statusFor("192.168.1.50"); status != http.StatusBadGateway {
 		t.Fatalf("a device on the network, after this computer: status %d; want 502", status)
+	}
+}
+
+// startSendingServer accepts connections and sends size bytes on each, then closes it.
+func startSendingServer(t *testing.T, size int) *net.TCPAddr {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				_, _ = conn.Write(make([]byte, size)) // The test reads what arrives; a failed write shows there.
+			}()
+		}
+	}()
+	return listener.Addr().(*net.TCPAddr)
+}
+
+// downloadThroughProxy reads size bytes from a sending server through the proxy, and returns how
+// long it took and how many bytes arrived. It reads an exact size: the end of the stream does not
+// reach a SOCKS5 client.
+func downloadThroughProxy(t *testing.T, server *Server, destination *net.TCPAddr, size int64) (time.Duration, int64) {
+	t.Helper()
+	conn := dialThroughProxy(t, server.Port(), destination)
+	started := time.Now()
+	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	received, err := io.CopyN(io.Discard, conn, size)
+	if err != nil {
+		t.Errorf("download: %v", err)
+	}
+	return time.Since(started), received
+}
+
+// The delay holds each chunk back, but chunks do not wait behind each other: with 100 ms each way,
+// 2 MB (64 chunks) arrives in about 100 ms more than it takes, not 64 x 100 ms.
+func TestDelayDoesNotLimitDownloadSpeed(t *testing.T) {
+	server := startProxy(t, func() sim.Condition { return sim.Condition{IsConnected: true, Latency: 100 * time.Millisecond} })
+	elapsed, received := downloadThroughProxy(t, server, startSendingServer(t, 2_000_000), 2_000_000)
+	if received != 2_000_000 {
+		t.Fatalf("received %d bytes; want 2000000", received)
+	}
+	if elapsed < 90*time.Millisecond || elapsed > 1500*time.Millisecond {
+		t.Fatalf("2 MB with 100 ms delay took %v; want about 100 ms more than the transfer, far below 6.4 s", elapsed)
+	}
+}
+
+// The download speed is one limit for all connections, as the phone has one radio link: two
+// downloads of 100 kB at 200 kB/s take about 1 s together.
+func TestDownloadLimitIsShared(t *testing.T) {
+	server := startProxy(t, func() sim.Condition { return sim.Condition{IsConnected: true, DownloadBytesPerSecond: 200_000} })
+	destination := startSendingServer(t, 100_000)
+
+	elapsed, received := downloadThroughProxy(t, server, destination, 100_000)
+	if received != 100_000 || elapsed < 400*time.Millisecond || elapsed > 900*time.Millisecond {
+		t.Fatalf("one download: %d bytes in %v; want 100000 in about 500 ms", received, elapsed)
+	}
+
+	started := time.Now()
+	var group sync.WaitGroup
+	for range 2 {
+		group.Go(func() { downloadThroughProxy(t, server, destination, 100_000) })
+	}
+	group.Wait()
+	if elapsed := time.Since(started); elapsed < 850*time.Millisecond || elapsed > 1600*time.Millisecond {
+		t.Fatalf("two downloads together took %v; want about 1 s at the shared 200 kB/s", elapsed)
+	}
+}
+
+// Waits for service can overlap; the stall runs from the first start to the last stop.
+func TestOverlappingWaitsCountOnce(t *testing.T) {
+	record := &connectionRecord{}
+	record.startWaiting()
+	record.startWaiting()
+	record.stopWaiting()
+	if connection := record.snapshot(time.Now()); !connection.IsWaiting {
+		t.Fatal("not waiting while one wait is still open")
+	}
+	record.stopWaiting()
+	if connection := record.snapshot(time.Now()); connection.IsWaiting || connection.Stalled > time.Second {
+		t.Fatalf("after both waits: waiting %v, stalled %v; want not waiting and a short stall", connection.IsWaiting, connection.Stalled)
+	}
+}
+
+// An idle connection in a blackout has nothing to hold back, so the log must not show it waiting.
+func TestIdleConnectionInABlackoutIsNotWaiting(t *testing.T) {
+	currentCondition, isConnected := switchableCondition()
+	server := startProxy(t, currentCondition)
+	listener, err := net.Listen("tcp", "127.0.0.1:0") // Accepts and sends nothing: an idle connection.
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		conn, err := listener.Accept()
+		if err == nil {
+			t.Cleanup(func() { _ = conn.Close() })
+		}
+	}()
+	dialThroughProxy(t, server.Port(), listener.Addr().(*net.TCPAddr))
+
+	isConnected.Store(false)
+	time.Sleep(300 * time.Millisecond)
+	connections := server.RecentConnections()
+	if len(connections) != 1 || connections[0].IsWaiting || connections[0].Stalled > 0 {
+		t.Fatalf("request log = %+v; want one idle connection, not waiting", connections)
+	}
+}
+
+// A blackout that starts while a chunk is half handed out holds the rest of it.
+func TestBlackoutHoldsTheRestOfAChunk(t *testing.T) {
+	currentCondition, isConnected := switchableCondition()
+	proxyEnd, destinationEnd := net.Pipe()
+	conn := (&Server{currentCondition: currentCondition}).newShapedConn(proxyEnd, &connectionRecord{})
+	defer conn.Close()
+	go func() { _, _ = destinationEnd.Write(make([]byte, chunkSize)) }() // The test reads what arrives.
+
+	if n, err := conn.Read(make([]byte, 4096)); n != 4096 || err != nil {
+		t.Fatalf("first read: %d bytes, %v; want 4096", n, err)
+	}
+	isConnected.Store(false)
+	result := make(chan int, 1)
+	go func() {
+		n, _ := conn.Read(make([]byte, 4096)) // An error after Close does not matter here.
+		result <- n
+	}()
+	select {
+	case n := <-result:
+		t.Fatalf("read %d bytes during the blackout; want the rest held back", n)
+	case <-time.After(300 * time.Millisecond):
+	}
+	isConnected.Store(true)
+	select {
+	case n := <-result:
+		if n != 4096 {
+			t.Fatalf("after the blackout: %d bytes; want 4096", n)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the rest of the chunk did not come after service returned")
+	}
+}
+
+// The limit hands out what is ready and books nothing ahead, so a new speed takes effect at once:
+// at 125 bytes per second a read gets a few bytes, and after the limit lifts the rest comes at once.
+func TestLimitChangeTakesEffectAtOnce(t *testing.T) {
+	var bytesPerSecond atomic.Int64
+	bytesPerSecond.Store(125) // 1 kbit/s, the slowest a ride can record.
+	currentCondition := func() sim.Condition {
+		return sim.Condition{IsConnected: true, DownloadBytesPerSecond: bytesPerSecond.Load()}
+	}
+	proxyEnd, destinationEnd := net.Pipe()
+	conn := (&Server{currentCondition: currentCondition}).newShapedConn(proxyEnd, &connectionRecord{})
+	defer conn.Close()
+	go func() { _, _ = destinationEnd.Write(make([]byte, 1000)) }() // The test reads what arrives.
+
+	started := time.Now()
+	n, err := conn.Read(make([]byte, 1000))
+	if err != nil || n == 0 || n > 13 || time.Since(started) > 300*time.Millisecond {
+		t.Fatalf("at 125 B/s: %d bytes in %v (%v); want about 12 bytes in about 100 ms", n, time.Since(started), err)
+	}
+	bytesPerSecond.Store(0) // No limit from now on.
+	started = time.Now()
+	if rest, err := io.ReadFull(conn, make([]byte, 1000-n)); err != nil || time.Since(started) > 200*time.Millisecond {
+		t.Fatalf("after the limit lifted: %d bytes in %v (%v); want the rest at once", rest, time.Since(started), err)
+	}
+}
+
+// A download larger than the delay line (4 MB) keeps flowing at full speed.
+func TestDownloadLargerThanTheDelayLine(t *testing.T) {
+	server := startProxy(t, func() sim.Condition { return sim.Condition{IsConnected: true, Latency: 100 * time.Millisecond} })
+	elapsed, received := downloadThroughProxy(t, server, startSendingServer(t, 12_000_000), 12_000_000)
+	if received != 12_000_000 || elapsed > 2*time.Second {
+		t.Fatalf("12 MB with 100 ms delay: %d bytes in %v; want all of it in well under 2 s", received, elapsed)
+	}
+}
+
+// Reads that were waiting for the limit and then closed leave nothing behind: a new download at
+// the same slow speed gets its first bytes at once, not after the closed reads' turns.
+func TestClosedReadsLeaveNoTurnsBehind(t *testing.T) {
+	server := &Server{currentCondition: func() sim.Condition { return sim.Condition{IsConnected: true, DownloadBytesPerSecond: 125} }}
+	var waiting []*shapedConn
+	for range 20 {
+		proxyEnd, destinationEnd := net.Pipe()
+		conn := server.newShapedConn(proxyEnd, &connectionRecord{})
+		waiting = append(waiting, conn)
+		go func() { _, _ = destinationEnd.Write(make([]byte, 1000)) }() // Read until Close.
+		go func() { _, _ = io.ReadAll(conn) }()                         // Ends with the Close below.
+	}
+	time.Sleep(50 * time.Millisecond)
+	for _, conn := range waiting {
+		_ = conn.Close()
+	}
+
+	proxyEnd, destinationEnd := net.Pipe()
+	conn := server.newShapedConn(proxyEnd, &connectionRecord{})
+	defer conn.Close()
+	go func() { _, _ = destinationEnd.Write(make([]byte, 1000)) }() // The test reads what arrives.
+	started := time.Now()
+	if n, err := conn.Read(make([]byte, 1000)); n == 0 || err != nil || time.Since(started) > 300*time.Millisecond {
+		t.Fatalf("a new download after 20 closed ones: %d bytes in %v (%v); want its first bytes at once", n, time.Since(started), err)
 	}
 }

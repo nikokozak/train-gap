@@ -277,18 +277,16 @@ func (m Model) viewCondition(width int) []string {
 	condition := phase.ConditionAt(offset)
 
 	var color lipgloss.Color
-	var label, delay string
+	var label string
 	switch {
 	case !condition.IsConnected:
-		color, label, delay = colorNoService, "NO SERVICE", "connections wait"
+		color, label = colorNoService, "NO SERVICE"
 	case condition.IsWeak():
 		color, label = colorWeak, "WEAK SIGNAL"
 	default:
 		color, label = colorConnected, "CONNECTED"
 	}
-	if condition.IsConnected {
-		delay = fmt.Sprintf("+%d ms each way", condition.Latency.Milliseconds())
-	}
+	delay := effectText(condition)
 	bars := []rune("▂▄▆█")
 	lit := signalBars(condition)
 	status := paint(color, string(bars[:lit])) + paint(colorFaint, string(bars[lit:])) +
@@ -313,6 +311,24 @@ func (m Model) viewCondition(width int) []string {
 	// A long station name gives way to the source, which says where the numbers come from.
 	place = truncateText(place, width-len([]rune(phase.Source))-2)
 	return []string{spread(status, paint(colorText, timing), width), spread(paint(colorText, place), paint(colorDim, phase.Source), width)}
+}
+
+// effectText says what the proxy does to traffic now: "connections wait", or the added delay and,
+// when the ride measured one, the download speed: "+38 ms each way · 1.2 Mbit/s down".
+func effectText(condition sim.Condition) string {
+	if !condition.IsConnected {
+		return "connections wait"
+	}
+	text := fmt.Sprintf("+%d ms each way", condition.Latency.Milliseconds())
+	kilobitsPerSecond := condition.DownloadBytesPerSecond * 8 / 1000
+	switch {
+	case kilobitsPerSecond <= 0:
+		return text
+	case kilobitsPerSecond < 1000:
+		return text + fmt.Sprintf(" · %d kbit/s down", kilobitsPerSecond)
+	default:
+		return text + fmt.Sprintf(" · %.1f Mbit/s down", float64(kilobitsPerSecond)/1000)
+	}
 }
 
 // signalBars is the number of bars a phone would show: none without service, one for a weak

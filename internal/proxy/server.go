@@ -60,6 +60,7 @@ type Server struct {
 	httpServer       *http.Server
 	httpConnections  *connectionQueue // Accepted connections that start with an HTTP request.
 	udpRelays        []*udpRelay
+	downloadLimit    rateLimit // Shared by all connections: the phone has one radio link.
 	stats            Stats
 	running          bool
 	mu               sync.Mutex
@@ -296,13 +297,20 @@ func (s *Server) shapedDial(ctx context.Context, network, addr string) (net.Conn
 		return nil, err
 	}
 	record.connect()
+	return s.newShapedConn(conn, record), nil
+}
+
+// newShapedConn wraps a connection to a destination in the server's condition and download limit.
+func (s *Server) newShapedConn(conn net.Conn, record *connectionRecord) *shapedConn {
 	return &shapedConn{
 		Conn:             conn,
 		currentCondition: s.currentCondition,
+		downloadLimit:    &s.downloadLimit,
 		stats:            &s.stats,
 		record:           record,
 		closed:           make(chan struct{}),
-	}, nil
+		arriving:         make(chan arrivingChunk, chunksInFlight),
+	}
 }
 
 // recordConnection adds a connection to the request log.
@@ -495,31 +503,189 @@ func isLocalhost(ip net.IP) bool {
 }
 
 // shapedConn is the proxy's connection to the destination. Like TCP through a tunnel, data stalls
-// while there is no service and continues when it returns; nothing is dropped. Each chunk of data
-// waits the condition's latency once in each direction.
+// while there is no service and continues when it returns; nothing is dropped.
+//
+// Downloads go through a delay line: readAhead reads from the destination and queues each chunk
+// with the time it is due, and Read hands the chunks out when due, at most at the condition's
+// download speed. Chunks do not wait behind each other, so the delay does not limit the speed, as
+// on a real link. Uploads wait the delay once per chunk. ponytail: that slows large uploads more
+// than a real link would; the recordings measure no upload speed. Pipeline Write the same way if
+// uploads matter (Close must then flush the line).
 type shapedConn struct {
 	net.Conn
 	currentCondition func() sim.Condition
+	downloadLimit    *rateLimit
 	stats            *Stats
 	record           *connectionRecord
 	closed           chan struct{} // Closed by Close, so a stalled read or write gives up.
 	closeOnce        sync.Once
+
+	arriving       chan arrivingChunk // From readAhead to Read.
+	startReadAhead sync.Once
+	current        arrivingChunk // The chunk that Read is handing out. Only Read uses it.
+	offset         int           // How much of current Read has handed out.
+	readErr        error         // The destination's end or error, for after the last data.
 }
 
-// Read returns data from the destination, held back while there is no service.
+// chunkSize is how much one read from the destination takes, as io.Copy's buffer.
+const chunkSize = 32 * 1024
+
+// chunksInFlight bounds the data that one connection holds on its way to the client: 4 MB. A
+// full line stops readAhead, and TCP slows the sender, so one connection runs at most 4 MB per
+// delay: 32 Mbit/s at a 1 s delay, far more at the usual 20-80 ms. The README says so.
+const chunksInFlight = 128
+
+// chunkPool keeps the chunk buffers, so that a download does not allocate one per chunk.
+var chunkPool = sync.Pool{New: func() any {
+	buffer := make([]byte, chunkSize)
+	return &buffer
+}}
+
+// The shared download limit holds at most this much time's worth of data ready to go, so data
+// arrives steadily, as on a slow link, not in 32 kB bursts.
+const limitedReadDuration = 100 * time.Millisecond
+
+// A limited read that finds nothing ready asks again after this long, with the current speed.
+const limitPollInterval = 10 * time.Millisecond
+
+// arrivingChunk is data from the destination that reaches the client at due.
+type arrivingChunk struct {
+	buffer *[]byte // From chunkPool. Nil for a chunk that carries only err.
+	size   int
+	due    time.Time
+	err    error // From the read that brought the chunk; the client gets it after the data.
+}
+
+// Read returns data from the destination once it is due: the delay after it reached the proxy,
+// with service, and within the download speed. Every read checks for service, so the rest of a
+// chunk waits out a blackout that starts while the chunk is handed out.
+//
+// No caller sets a read deadline on this connection (http.Transport, go-socks5, serveConnect).
+// A deadline would end readAhead with its timeout error for good.
 func (c *shapedConn) Read(b []byte) (int, error) {
-	n, err := c.Conn.Read(b)
-	if n > 0 {
-		if waitErr := c.delay(); waitErr != nil {
-			return 0, waitErr
+	c.startReadAhead.Do(func() { go c.readAhead() })
+	for c.current.buffer == nil {
+		if c.readErr != nil {
+			return 0, c.readErr
 		}
-		atomic.AddInt64(&c.stats.BytesRecv, int64(n))
-		c.record.bytesReceived.Add(int64(n))
+		if err := c.receiveChunk(); err != nil {
+			return 0, err
+		}
 	}
-	return n, err
+	var size int
+	for {
+		if err := waitForService(c.closed, c.currentCondition, c.record); err != nil {
+			return 0, err
+		}
+		size = min(len(b), c.current.size-c.offset)
+		bytesPerSecond := c.currentCondition().DownloadBytesPerSecond
+		if bytesPerSecond <= 0 {
+			break
+		}
+		if granted := c.downloadLimit.take(size, bytesPerSecond); granted > 0 {
+			size = granted
+			break
+		}
+		if err := sleepWithCancel(c.closed, limitPollInterval); err != nil {
+			return 0, err
+		}
+	}
+	copy(b, (*c.current.buffer)[c.offset:c.offset+size])
+	c.offset += size
+	if c.offset == c.current.size {
+		chunkPool.Put(c.current.buffer)
+		c.current = arrivingChunk{}
+	}
+	atomic.AddInt64(&c.stats.BytesRecv, int64(size))
+	c.record.bytesReceived.Add(int64(size))
+	return size, nil
 }
 
-// Write sends data to the destination once there is service.
+// receiveChunk takes the next chunk and waits until it is due. Read then waits for service.
+func (c *shapedConn) receiveChunk() error {
+	var chunk arrivingChunk
+	select {
+	case chunk = <-c.arriving:
+	case <-c.closed:
+		return errConnectionClosed
+	}
+	if chunk.err != nil {
+		c.readErr = chunk.err
+	}
+	if chunk.buffer == nil {
+		return nil
+	}
+	if err := sleepWithCancel(c.closed, time.Until(chunk.due)); err != nil {
+		chunkPool.Put(chunk.buffer)
+		return err
+	}
+	c.current, c.offset = chunk, 0
+	return nil
+}
+
+// readAhead reads from the destination and queues each chunk with the time it is due at the
+// client. It ends after the destination's end or error, or at Close. Without service it holds the
+// chunk it has and reads no more, so TCP holds the sender back, as in a tunnel; and only a
+// connection with data waiting shows as waiting in the request log, not an idle one.
+func (c *shapedConn) readAhead() {
+	for {
+		buffer := chunkPool.Get().(*[]byte)
+		size, err := c.Conn.Read(*buffer)
+		if size == 0 {
+			chunkPool.Put(buffer)
+			buffer = nil
+			if err == nil {
+				continue // An empty read carries nothing.
+			}
+		}
+		if buffer != nil {
+			if waitErr := waitForService(c.closed, c.currentCondition, c.record); waitErr != nil {
+				chunkPool.Put(buffer)
+				return // Closed.
+			}
+		}
+		chunk := arrivingChunk{buffer: buffer, size: size, due: time.Now().Add(c.currentCondition().Latency), err: err}
+		select {
+		case c.arriving <- chunk:
+		case <-c.closed:
+			if chunk.buffer != nil {
+				chunkPool.Put(chunk.buffer)
+			}
+			return
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+// rateLimit paces the downloads of all connections together at the condition's download speed,
+// as the phone's one radio link does. It is an allowance that refills at the current speed and
+// holds at most limitedReadDuration's worth. Nothing is booked ahead: a read that is closed while
+// it waits leaves nothing behind, and a new speed counts from the next refill.
+type rateLimit struct {
+	mu         sync.Mutex
+	readyBytes float64
+	refilledAt time.Time // Zero before the first use: a new limit starts empty.
+}
+
+// take returns how many of up to size bytes may go now, and counts them as sent. 0 means none
+// yet: ask again later. The lock covers only the arithmetic.
+func (limit *rateLimit) take(size int, bytesPerSecond int64) int {
+	limit.mu.Lock()
+	defer limit.mu.Unlock()
+	now := time.Now()
+	if !limit.refilledAt.IsZero() {
+		mostReady := float64(bytesPerSecond) * limitedReadDuration.Seconds()
+		limit.readyBytes = min(limit.readyBytes+now.Sub(limit.refilledAt).Seconds()*float64(bytesPerSecond), mostReady)
+	}
+	limit.refilledAt = now
+	granted := min(size, int(limit.readyBytes))
+	limit.readyBytes -= float64(granted)
+	return granted
+}
+
+// Write sends data to the destination once there is service, after the delay.
 func (c *shapedConn) Write(b []byte) (int, error) {
 	if err := c.delay(); err != nil {
 		return 0, err
@@ -539,7 +705,7 @@ func (c *shapedConn) Close() error {
 	return c.Conn.Close()
 }
 
-// delay waits for service, then for the latency.
+// delay waits for service, then for the latency. Write uses it.
 func (c *shapedConn) delay() error {
 	if err := waitForService(c.closed, c.currentCondition, c.record); err != nil {
 		return err
@@ -649,6 +815,7 @@ type connectionRecord struct {
 	isClosed     bool
 	stalled      time.Duration // Finished waits only.
 	waitingSince time.Time     // Zero when not waiting.
+	waitCount    int           // Waits in progress; they can overlap.
 }
 
 func (record *connectionRecord) connect() {
@@ -669,17 +836,25 @@ func (record *connectionRecord) close() {
 	record.isClosed = true
 }
 
+// startWaiting and stopWaiting bracket a wait for service. Waits can overlap (the download's read
+// ahead, the data on its way, an upload), so the stall runs from the first start to the last stop.
 func (record *connectionRecord) startWaiting() {
 	record.mu.Lock()
 	defer record.mu.Unlock()
-	record.waitingSince = time.Now()
+	if record.waitCount == 0 {
+		record.waitingSince = time.Now()
+	}
+	record.waitCount++
 }
 
 func (record *connectionRecord) stopWaiting() {
 	record.mu.Lock()
 	defer record.mu.Unlock()
-	record.stalled += time.Since(record.waitingSince)
-	record.waitingSince = time.Time{}
+	record.waitCount--
+	if record.waitCount == 0 {
+		record.stalled += time.Since(record.waitingSince)
+		record.waitingSince = time.Time{}
+	}
 }
 
 func (record *connectionRecord) snapshot(now time.Time) Connection {

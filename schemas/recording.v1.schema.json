@@ -12,6 +12,7 @@
     { "$ref": "#/$defs/sample" },
     { "$ref": "#/$defs/motion" },
     { "$ref": "#/$defs/udp_probe" },
+    { "$ref": "#/$defs/download_probe" },
     { "$ref": "#/$defs/mark" },
     { "$ref": "#/$defs/session_end" },
     { "$ref": "#/$defs/note" }
@@ -44,6 +45,19 @@
         "carrier": { "type": "string", "$comment": "Chosen by the rider. iOS no longer reports the carrier name." },
         "motion_hz": { "type": "integer", "minimum": 1, "maximum": 100 },
         "udp_probe_server": { "type": "string", "$comment": "host:port of the STUN server that udp_probe events measure. Absent in recordings before 2026-10-14." },
+        "download_probe": {
+          "$comment": "How download_probe events were measured. Absent in recordings before 2026-11-05, and when the rider turned the probe off.",
+          "type": "object",
+          "required": ["url", "byte_limit", "time_limit_ms", "interval_ms"],
+          "properties": {
+            "url": { "type": "string" },
+            "byte_limit": { "type": "integer", "minimum": 1 },
+            "response_time_limit_ms": { "type": "integer", "minimum": 1, "$comment": "How long the response may take. Absent before 2026-11-11, when time_limit_ms covered the response and the body together." },
+            "time_limit_ms": { "type": "integer", "minimum": 1, "$comment": "How long the body may run after the response (from 2026-11-11)." },
+            "interval_ms": { "type": "integer", "minimum": 1 }
+          },
+          "additionalProperties": false
+        },
         "route_stations": {
           "$comment": "Stations in ride order, from the start station to the terminal. Stop labels come from it, so the recording can be processed without the app's station dataset.",
           "type": "array",
@@ -204,6 +218,21 @@
       },
       "additionalProperties": false
     },
+    "download_probe": {
+      "$comment": "One download of up to byte_limit bytes (see session_start.download_probe): the response may take response_time_limit_ms, then the body runs at most time_limit_ms. complete: all bytes arrived in time, so the link was at least that fast. cut_off: the time limit stopped it; bytes_received over the time after first_byte_ms is the speed. error: it failed, for example without service. Recordings before 2026-11-05 have none.",
+      "type": "object",
+      "required": ["type", "t_ms", "bytes_received", "duration_ms", "outcome"],
+      "properties": {
+        "type": { "const": "download_probe" },
+        "t_ms": { "type": "integer", "minimum": 0 },
+        "bytes_received": { "type": "integer", "minimum": 0 },
+        "first_byte_ms": { "type": "integer", "minimum": 0, "$comment": "When the response arrived, counted from t_ms. Absent when none did." },
+        "duration_ms": { "type": "integer", "minimum": 0 },
+        "outcome": { "enum": ["complete", "cut_off", "error"] },
+        "error": { "type": "string", "$comment": "For example \"URLError -1009\" (no network). Only with outcome error." }
+      },
+      "additionalProperties": false
+    },
     "mark": {
       "$comment": "The rider tapped a mark button, in the app or on the lock screen (optional). A timestamp only, with no station label.",
       "type": "object",
@@ -225,7 +254,7 @@
         "type": { "const": "session_end" },
         "t_ms": { "type": "integer", "minimum": 0, "$comment": "When the rider tapped Stop." },
         "ended_at": { "type": "string", "format": "date-time" },
-        "reason": { "type": "string" },
+        "reason": { "type": "string", "$comment": "user_stop: Stop in the app. lock_screen_stop: Stop on the lock screen, so no end station (Not sure)." },
         "successful": { "type": "boolean" },
         "end_station_id": { "type": "string", "$comment": "Where the rider got off. Absent when the rider chose Not sure." },
         "end_station_name": { "type": "string" },

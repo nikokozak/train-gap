@@ -100,7 +100,11 @@ Without service, nothing fails and nothing is dropped. Reads, writes, and new co
 
 HTTPS stays encrypted. Train-Gap passes it through (HTTP CONNECT or SOCKS5) and does not read it, so there is no certificate to install.
 
-UDP does not resend, so the relay drops each datagram that meets no service, as the phone would. With service, each datagram waits the delay once in each direction, in order.
+Each chunk of data arrives the delay late, but chunks do not wait behind each other, so the delay alone hardly slows a download. One connection holds up to 4 MB on its way, so its limit is 4 MB per delay: 32 Mbit/s at a 1-second delay, far more at the usual 20 to 80 ms.
+
+Rides recorded with the current recorder also measured the download speed: a download of up to 2 MB every 10 seconds, with 2 seconds for the data after the response. Where the phone was slower than 8 Mbit/s, the proxy limits the downloads of all connections together to the measured speed, as the phone has one radio link. They also measured UDP loss: five STUN requests a second.
+
+UDP does not resend, so the relay drops each datagram that meets no service, as the phone would. With service, each datagram waits the delay once in each direction, in order, and the relay drops the share that the ride lost in that second.
 
 ## Rides
 
@@ -116,9 +120,9 @@ The rides are in [`rides/`](rides/), one small JSON file each. There are few so 
 
 - Only lines and stations that someone recorded.
 - Each ride is one trip on one phone and one carrier. Service changes with the carrier, the time of day, and the train.
-- No measured bandwidth. The recordings measure delay, not throughput. The proxy adds the delay to each chunk of data that it reads or writes (not to each packet), so a large download is slower than on your connection, but not at a rate that anyone measured. To test a slow link, use Network Link Conditioner or tc together with Train-Gap.
+- Download speed and UDP loss: only rides recorded with the current recorder have them. Older rides have the delay and service only, so downloads run at your connection's speed (up to the limit above) and UDP has no loss between tunnels. Speeds over 8 Mbit/s are not limited: the probe cannot tell them apart. To test a slow link, use Network Link Conditioner or tc together with Train-Gap.
+- Upload speed is not measured. Each chunk of an upload waits the delay before it is sent, which slows a large upload more than a real link would.
 - UDP goes around Train-Gap unless you relay it with `--udp`, one destination per port. Without the relay, an app that uses UDP (HTTP/3, WebRTC calls, games) has full service in every tunnel. WebRTC chooses its peer addresses itself, so `--udp` cannot relay a call.
-- The rides have no packet loss for weak signal yet: in each second, a UDP datagram is either delayed or dropped.
 - Only clients that use a proxy. Go's HTTP client never proxies `localhost`, and most clients skip hosts in `NO_PROXY`.
 
 ## License

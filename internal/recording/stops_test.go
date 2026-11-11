@@ -258,3 +258,74 @@ func TestCountMarksNearStops(t *testing.T) {
 		t.Fatalf("countMarksNearStops() = %d; want 2", got)
 	}
 }
+
+// A hold in a tunnel with service looks like a better stop than a short, busy station: motion
+// alone picks the hold. A station mark at the real stop makes the fit put the stop there.
+func TestStationMarksPlaceTheStops(t *testing.T) {
+	phases := []phase{
+		{20, quietJolt, true},      // Station A.
+		{40, runningJolt, true},    // A tunnel with service, as on lines with coverage.
+		{30, quietJolt, true},      // A hold in the tunnel: still, with service. 60-90 s.
+		{20, runningJolt, true},    //
+		{8, movingInCarJolt, true}, // Station B: short, and the rider moves in the car. 110-118 s.
+		{40, runningJolt, true},    //
+		{20, quietJolt, true},      // Station C.
+	}
+	batches, samples := syntheticRide(phases...)
+	recording := Recording{
+		Start:   SessionStart{RouteStations: []RouteStation{{"A", "Alpha"}, {"B", "Bravo"}, {"C", "Charlie"}}},
+		Motion:  batches,
+		Samples: samples,
+		End:     SessionEnd{EndStationID: "C"},
+	}
+	unmarked := DetectStops(recording, DefaultSettings)
+	if unmarked.Status != StatusMotionOnly || unmarked.Runs[0].EndMS > 70_000 {
+		t.Fatalf("without marks: %+v; want motion only, with the stop at the hold (60-90 s)", unmarked)
+	}
+
+	recording.Marks = []Mark{{TMS: 114_000, Kind: MarkStation}}
+	marked := DetectStops(recording, DefaultSettings)
+	stopStartMS, stopEndMS := marked.Runs[0].EndMS, marked.Runs[1].StartMS
+	if marked.Status != StatusMarked || stopStartMS > 114_000+markToleranceMS || stopEndMS < 114_000-markToleranceMS {
+		t.Fatalf("with a mark at 114 s: %+v; want marked, with the stop at the mark", marked)
+	}
+}
+
+// Without an end station ("Not sure"), each marked stop counts as one run; taps close together
+// are one stop.
+func TestStationMarksGiveTheRunCountWhenTheEndIsNotKnown(t *testing.T) {
+	batches, samples := syntheticRide(stationTunnelStation(phase{15, quietJolt, true}, phase{40, runningJolt, true})...)
+	recording := Recording{
+		Start:   SessionStart{RouteStations: []RouteStation{{"A", "Alpha"}, {"B", "Bravo"}, {"C", "Charlie"}, {"D", "Delta"}}},
+		Motion:  batches,
+		Samples: samples,
+		Marks: []Mark{
+			{TMS: 85_000, Kind: MarkStation}, {TMS: 87_000, Kind: MarkStation}, // B, tapped twice.
+			{TMS: 160_000, Kind: MarkStation}, // C, where the rider got off.
+		},
+	}
+	detection := DetectStops(recording, DefaultSettings)
+	if detection.Status != StatusMarked || len(detection.Runs) != 2 {
+		t.Fatalf("detection = %+v; want marked with 2 runs, from 2 marked stops", detection)
+	}
+}
+
+// A mark tapped by mistake at the first platform makes the marked count one too high. The tunnel
+// gaps give the other count, and with it every stop has a mark.
+func TestAMistakenMarkAtTheStartDoesNotAddARun(t *testing.T) {
+	batches, samples := syntheticRide(stationTunnelStation(phase{15, quietJolt, true}, phase{40, runningJolt, false})...)
+	recording := Recording{
+		Start:   SessionStart{RouteStations: []RouteStation{{"A", "Alpha"}, {"B", "Bravo"}, {"C", "Charlie"}, {"D", "Delta"}}},
+		Motion:  batches,
+		Samples: samples,
+		Marks: []Mark{
+			{TMS: 5_000, Kind: MarkStation},   // A: the start, by mistake.
+			{TMS: 85_000, Kind: MarkStation},  // B.
+			{TMS: 160_000, Kind: MarkStation}, // C, where the rider got off.
+		},
+	}
+	detection := DetectStops(recording, DefaultSettings)
+	if detection.Status != StatusMarked || len(detection.Runs) != 2 {
+		t.Fatalf("detection = %+v; want marked with 2 runs, from the 2 tunnel gaps", detection)
+	}
+}

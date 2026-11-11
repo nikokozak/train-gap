@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"errors"
+	"math"
 	"net"
 	"sync/atomic"
 	"testing"
@@ -169,6 +170,15 @@ func TestUDPRelayToLocalhost(t *testing.T) {
 		relay := server.udpRelays[len(server.udpRelays)-1]
 		if relay.isLocalhostDestination != want {
 			t.Errorf("destination %q: localhost %v; want %v", destination, relay.isLocalhostDestination, want)
+		}
+	}
+}
+
+// A round-trip loss L needs a one-way loss p with 1 - (1-p)^2 = L.
+func TestOneWayLoss(t *testing.T) {
+	for _, test := range []struct{ roundTrip, want float64 }{{0, 0}, {0.19, 0.1}, {0.75, 0.5}, {1, 1}, {1.5, 1}, {-0.2, 0}} {
+		if got := oneWayLoss(test.roundTrip); math.Abs(got-test.want) > 1e-9 {
+			t.Errorf("oneWayLoss(%v) = %v; want %v", test.roundTrip, got, test.want)
 		}
 	}
 }

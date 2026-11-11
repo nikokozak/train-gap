@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"math"
+	"math/rand/v2"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -222,10 +224,11 @@ func newDatagramQueue(currentCondition func() sim.Condition, record *connectionR
 	return queue
 }
 
-// send queues a copy of datagram for delivery after the current latency.
+// send queues a copy of datagram for delivery after the current latency. It drops the datagram
+// without service, and at the condition's loss rate.
 func (queue *datagramQueue) send(datagram []byte) {
 	condition := queue.currentCondition()
-	if !condition.IsConnected {
+	if !condition.IsConnected || rand.Float64() < oneWayLoss(condition.UDPLossFraction) {
 		queue.record.droppedDatagrams.Add(1)
 		return
 	}
@@ -255,4 +258,11 @@ func (queue *datagramQueue) deliverUntil(closed <-chan struct{}, deliver func([]
 			deliver(datagram.data)
 		}
 	}
+}
+
+// oneWayLoss is the chance to drop a datagram in one direction for a round-trip loss: the
+// recorder counts a STUN request lost when the request or its reply is lost, and a datagram
+// through the relay crosses one direction. Both directions at p lose 1 - (1-p)^2 of round trips.
+func oneWayLoss(roundTripLoss float64) float64 {
+	return 1 - math.Sqrt(1-min(max(roundTripLoss, 0), 1))
 }

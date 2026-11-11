@@ -63,9 +63,10 @@ func export(path, outputDirectory string) error {
 	from := line.Stations[line.StationIndex(ride.FirstStationID())].ShortName
 	to := line.Stations[line.StationIndex(ride.LastStationID())].ShortName
 	fmt.Printf("wrote %s: %s %s -> %s, %s, %d runs\n", filePath, ride.LineID, from, to, ride.Duration(), len(detection.Runs))
-	if detection.Status != recording.StatusMatched {
-		fmt.Printf("  check the stops: stop detection is %q, not %q. go run ./cmd/recording-summarize -- %s\n",
-			detection.Status, recording.StatusMatched, path)
+	// Station marks or tunnel gaps confirm the stops; with motion alone, a person should look.
+	if detection.Status != recording.StatusMarked && detection.Status != recording.StatusMatched {
+		fmt.Printf("  check the stops: stop detection is %q, not %q or %q. go run ./cmd/recording-summarize -- %s\n",
+			detection.Status, recording.StatusMarked, recording.StatusMatched, path)
 	}
 	return nil
 }

@@ -52,6 +52,8 @@ type summary struct {
 	// STUN requests (udp_probe events). Recorder builds from 2026-10-14 send them.
 	UDPProbeServer string `json:"udp_probe_server,omitempty"`
 	udpStats
+	// Download probes (download_probe events). Recorder builds from 2026-11-05 run them.
+	downloadStats
 	// Notes added in the app's Sessions after the ride. Note above is the one typed at Finish.
 	AddedNotes []string `json:"added_notes,omitempty"`
 }
@@ -114,6 +116,36 @@ func udpStatsBetween(probes []recording.UDPProbe, startMS, endMS int64) udpStats
 		slices.Sort(roundTrips)
 		median, ninetyFifth := percentile(roundTrips, 0.50), percentile(roundTrips, 0.95)
 		stats.UDPRTTP50MS, stats.UDPRTTP95MS = &median, &ninetyFifth
+	}
+	return stats
+}
+
+// downloadStats summarizes the download probes: how many were faster than a probe can tell
+// (complete), how many measured a speed (cut off with data), and those speeds.
+type downloadStats struct {
+	DownloadProbes   int    `json:"download_probes,omitempty"`
+	DownloadComplete int    `json:"download_complete,omitempty"`
+	DownloadMeasured int    `json:"download_measured,omitempty"`
+	DownloadKbpsP50  *int64 `json:"download_kbps_p50,omitempty"`
+	DownloadKbpsMin  *int64 `json:"download_kbps_min,omitempty"`
+}
+
+func downloadStatsOf(probes []recording.DownloadProbe) downloadStats {
+	stats := downloadStats{DownloadProbes: len(probes)}
+	var speeds []int64
+	for _, probe := range probes {
+		if probe.Outcome == recording.DownloadComplete {
+			stats.DownloadComplete++
+		}
+		if speed, isMeasured := probe.KilobitsPerSecond(); isMeasured {
+			speeds = append(speeds, speed)
+		}
+	}
+	stats.DownloadMeasured = len(speeds)
+	if len(speeds) > 0 {
+		slices.Sort(speeds)
+		median := percentile(speeds, 0.50)
+		stats.DownloadKbpsP50, stats.DownloadKbpsMin = &median, &speeds[0]
 	}
 	return stats
 }
@@ -226,6 +258,7 @@ func summarizeFile(path string, settings recording.Settings) (summary, error) {
 		SampleIntervalAtStation: start.SampleIntervalAtStationMS,
 		UDPProbeServer:          start.UDPProbeServer,
 		udpStats:                udpStatsBetween(ride.UDPProbes, 0, math.MaxInt64),
+		downloadStats:           downloadStatsOf(ride.DownloadProbes),
 		DamagedLines:            ride.DamagedLines,
 		InterfaceCounts:         map[string]int{},
 		HTTPStatusCounts:        map[string]int{},
@@ -461,6 +494,13 @@ func printSummary(s summary) {
 			fmt.Printf(", rtt ms p50 %d, p95 %d", *s.UDPRTTP50MS, *s.UDPRTTP95MS)
 		}
 		fmt.Println()
+	}
+	if s.DownloadProbes > 0 {
+		fmt.Printf("  download: %d probes: %d complete (fast), %d measured", s.DownloadProbes, s.DownloadComplete, s.DownloadMeasured)
+		if s.DownloadKbpsP50 != nil {
+			fmt.Printf(" (kbit/s p50 %d, slowest %d)", *s.DownloadKbpsP50, *s.DownloadKbpsMin)
+		}
+		fmt.Printf(", %d without data\n", s.DownloadProbes-s.DownloadComplete-s.DownloadMeasured)
 	}
 	if detection := s.StopDetection; detection != nil {
 		fmt.Printf("  stop detection: %s (segments %d, tunnel gaps without service %d)\n", detection.Status, detection.DetectedSegments, detection.TunnelGaps)
