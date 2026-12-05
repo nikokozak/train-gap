@@ -138,3 +138,27 @@ func TestEffectText(t *testing.T) {
 		}
 	}
 }
+
+func TestConnectionStates(t *testing.T) {
+	waitingOpen := proxy.Connection{IsConnected: true, IsWaiting: true, Stalled: 3 * time.Second}
+	open := proxy.Connection{IsConnected: true}
+	opening := proxy.Connection{Stalled: 120 * time.Second} // Waited, now dialing.
+	closed := proxy.Connection{IsConnected: true, IsClosed: true}
+
+	openCount, waitingCount := countConnections([]proxy.Connection{waitingOpen, open, opening, closed})
+	if openCount != 1 || waitingCount != 1 {
+		t.Errorf("counts: %d open, %d waiting; want 1 and 1 (each connection counts once)", openCount, waitingCount)
+	}
+
+	const width = 72
+	for want, connection := range map[string]proxy.Connection{"waiting 3s": waitingOpen, "open": open, "opening · stalled 120s": opening, "closed": closed} {
+		connection.Destination = "a-long-host-name.example.com:443"
+		row := logRow(connection, width)
+		if !strings.Contains(stripStyles(row), want) {
+			t.Errorf("row %q does not say %q", row, want)
+		}
+		if lipgloss.Width(row) != width {
+			t.Errorf("row %q is %d wide, want %d", row, lipgloss.Width(row), width)
+		}
+	}
+}

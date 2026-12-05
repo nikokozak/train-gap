@@ -188,8 +188,8 @@ func (options rideOptions) chooseRide() (rides.Ride, error) {
 		}
 	}
 	if len(candidates) == 0 {
-		return rides.Ride{}, fmt.Errorf("no recorded rides on the %s yet (lines with rides: %v); docs/recordings.md says how to record one",
-			*options.lineID, slices.Sorted(maps.Keys(linesWithRides)))
+		return rides.Ride{}, fmt.Errorf("no recorded rides on the %s yet (lines with rides: %s); docs/recordings.md says how to record one",
+			*options.lineID, strings.Join(slices.Sorted(maps.Keys(linesWithRides)), ", "))
 	}
 	return candidates[rand.IntN(len(candidates))], nil
 }
@@ -256,6 +256,11 @@ func runTerminalUI() {
 		fmt.Fprint(os.Stderr, examples)
 	}
 	flag.Parse()
+	if flag.NArg() > 0 {
+		// "train-gap --speed 4 run -- npm test" would otherwise open the terminal view and ignore the command.
+		fmt.Fprintf(os.Stderr, "train-gap: unexpected %q; the subcommand comes first: train-gap run [flags] -- <command>\n", flag.Arg(0))
+		os.Exit(2)
+	}
 
 	ride, chosen, err := options.newRide()
 	if err != nil {
@@ -281,7 +286,7 @@ func runTerminalUI() {
 	}
 	program := tea.NewProgram(tui.NewModel(ride, proxyServer, choices, current), tea.WithAltScreen())
 	if _, err := program.Run(); err != nil {
-		fmt.Fprintf(os.Stderr, "Error running TUI: %v\n", err)
+		fmt.Fprintf(os.Stderr, "Error running TUI: %v\nWithout a terminal (a script, CI), use: train-gap run -- <command>\n", err)
 		os.Exit(1)
 	}
 }
@@ -373,7 +378,7 @@ func runCommand(arguments []string) int {
 
 	// The proxy speaks SOCKS5 and HTTP on one port. An http:// URL works with the most clients:
 	// curl, Go, Python's requests, pip, npm, git, and Node (with NODE_USE_ENV_PROXY, Node 22.21+
-	// and 24.5+). Clients skip the proxy for hosts in NO_PROXY; Go always skips localhost.
+	// and 24.5+). Clients skip the proxy for hosts in NO_PROXY; Go and Ruby always skip localhost.
 	proxyURL := fmt.Sprintf("http://127.0.0.1:%d", proxyServer.Port())
 	child := exec.Command(command[0], command[1:]...)
 	child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
@@ -412,7 +417,7 @@ func runCommand(arguments []string) int {
 		err = child.Wait()
 		// A command that never used the proxy passes without riding. Say so, or a green test misleads.
 		if proxyServer.GetStats().Connections == 0 {
-			fmt.Fprintln(os.Stderr, "train-gap: the command made no connection through the proxy, so it did not ride. Does it read HTTPS_PROXY? Hosts in NO_PROXY, and localhost for Go clients, skip the proxy.")
+			fmt.Fprintln(os.Stderr, "train-gap: the command made no connection through the proxy, so it did not ride. Does it read HTTPS_PROXY (aiohttp needs trust_env=True)? Hosts in NO_PROXY skip the proxy, and Go and Ruby clients skip localhost.")
 		}
 	}
 	signal.Stop(signals)

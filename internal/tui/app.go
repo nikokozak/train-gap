@@ -352,15 +352,7 @@ func signalBars(condition sim.Condition) int {
 // and which connections a tunnel holds up.
 func (m Model) viewLog(width, rowCount int) []string {
 	connections := m.proxyServer.RecentConnections()
-	openCount, waitingCount := 0, 0
-	for _, connection := range connections {
-		if connection.IsConnected && !connection.IsClosed {
-			openCount++
-		}
-		if connection.IsWaiting {
-			waitingCount++
-		}
-	}
+	openCount, waitingCount := countConnections(connections)
 	counts := paint(colorDim, fmt.Sprintf("%d open", openCount))
 	if waitingCount > 0 {
 		counts += paint(colorDim, " · ") + paint(colorNoService, fmt.Sprintf("%d waiting for service", waitingCount))
@@ -381,6 +373,20 @@ func (m Model) viewLog(width, rowCount int) []string {
 	return rows
 }
 
+// countConnections counts the open connections and those waiting for service. Each counts once:
+// an open connection whose data waits for service is waiting.
+func countConnections(connections []proxy.Connection) (openCount, waitingCount int) {
+	for _, connection := range connections {
+		switch {
+		case connection.IsWaiting:
+			waitingCount++
+		case connection.IsConnected && !connection.IsClosed:
+			openCount++
+		}
+	}
+	return openCount, waitingCount
+}
+
 // logRow is one connection: when it opened, where to, bytes received, and its state.
 func logRow(connection proxy.Connection, width int) string {
 	var state string
@@ -391,6 +397,8 @@ func logRow(connection proxy.Connection, width int) string {
 		state = paint(colorNoService, "failed")
 	case connection.IsClosed:
 		state = paint(colorDim, "closed")
+	case !connection.IsConnected:
+		state = paint(colorDim, "opening") // Paying the delay, looking up the name, or dialing.
 	default:
 		state = paint(colorConnected, "open")
 	}
@@ -400,7 +408,7 @@ func logRow(connection proxy.Connection, width int) string {
 	if connection.DroppedDatagrams > 0 { // UDP drops where TCP stalls.
 		state += paint(colorDim, fmt.Sprintf(" · dropped %d", connection.DroppedDatagrams))
 	}
-	const stateWidth = 21 // "closed · stalled 120s"
+	const stateWidth = 22 // "opening · stalled 120s"
 	state += paint(colorText, strings.Repeat(" ", max(0, stateWidth-lipgloss.Width(state))))
 
 	if width < narrowLogWidth {
