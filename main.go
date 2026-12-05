@@ -8,6 +8,8 @@ import (
 	"maps"
 	"math/rand/v2"
 	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -51,6 +53,7 @@ Examples:
   train-gap --line 3 --speed 4              # a random 3-train ride, four times real time
   train-gap run --speed 4 -- npm test       # run your tests on a ride
   train-gap --ride session.ndjson           # your own recording from the iPhone recorder
+  train-gap --demo                          # send sample requests through the ride
   train-gap --lan                           # a phone on the same Wi-Fi can use the proxy
   curl --proxy http://localhost:1080 https://example.com
   train-gap --udp 8053=1.1.1.1:53           # then: dig @127.0.0.1 -p 8053 example.com
@@ -242,6 +245,7 @@ func main() {
 // runTerminalUI shows the ride and runs the proxy until the user quits.
 func runTerminalUI() {
 	options := addRideFlags(flag.CommandLine, 1080)
+	isDemo := flag.Bool("demo", false, "send a request through the proxy every second, to a small server on this computer, so the connection log shows what the ride does")
 	flag.Usage = func() {
 		fmt.Fprint(os.Stderr, usage)
 		flag.PrintDefaults()
@@ -261,6 +265,12 @@ func runTerminalUI() {
 		os.Exit(1)
 	}
 	defer proxyServer.Stop()
+	if *isDemo {
+		if err := startDemoTraffic(proxyServer.Port()); err != nil {
+			fmt.Fprintln(os.Stderr, "Error:", err)
+			os.Exit(1)
+		}
+	}
 
 	// The ride list offers every shipped ride, and the chosen one if it came from a file.
 	choices := rides.All()
@@ -273,6 +283,62 @@ func runTerminalUI() {
 		fmt.Fprintf(os.Stderr, "Error running TUI: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+// demoInterval is how often --demo starts a request, as a busy app might.
+const demoInterval = time.Second
+
+// demoTimeout is each --demo request's own timeout, as an app has one. The proxy never fails a
+// request in a tunnel; it waits. So in a tunnel longer than this, the log shows the requests fail.
+const demoTimeout = 10 * time.Second
+
+// demoBodySize is the size of each --demo response in bytes: enough to take a moment when the
+// ride limits the download speed.
+const demoBodySize = 100 * 1024
+
+// startDemoTraffic starts a small HTTP server on 127.0.0.1 and sends it a request through the
+// proxy every demoInterval, so that the connection log shows the ride without the user's own app.
+// The server is on this computer, so the demo works offline and every delay comes from the ride.
+// Both run until the program exits.
+func startDemoTraffic(proxyPort int) error {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return fmt.Errorf("starting the demo server: %w", err)
+	}
+	body := make([]byte, demoBodySize)
+	go func() {
+		// Serve returns only when the listener closes, and nothing closes it before the program exits.
+		_ = http.Serve(listener, http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+			_, _ = writer.Write(body) // A failed write means the client timed out; the log shows it.
+		}))
+	}()
+
+	// SOCKS5 and no keep-alive: each request opens its own connection through the proxy, so each
+	// request is one row in the connection log. (Plain HTTP through the proxy reuses connections.)
+	proxyURL := &url.URL{Scheme: "socks5", Host: fmt.Sprintf("127.0.0.1:%d", proxyPort)}
+	client := &http.Client{
+		Timeout:   demoTimeout,
+		Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL), DisableKeepAlives: true},
+	}
+	demoURL := "http://" + listener.Addr().String() + "/"
+	go func() {
+		for {
+			go fetchDemoPage(client, demoURL)
+			time.Sleep(demoInterval)
+		}
+	}()
+	return nil
+}
+
+// fetchDemoPage downloads one demo response. Errors are not reported: the connection log shows
+// what happened to each request.
+func fetchDemoPage(client *http.Client, address string) {
+	response, err := client.Get(address)
+	if err != nil {
+		return
+	}
+	defer response.Body.Close()
+	_, _ = io.Copy(io.Discard, response.Body) // A cut-off body is a timeout, shown in the log.
 }
 
 // runCommand runs one command with its proxy environment set to the simulator, while the ride

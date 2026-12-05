@@ -29,6 +29,8 @@ The port speaks HTTP (`http://localhost:1080`) and SOCKS5 (`socks5://localhost:1
 
 Keys: `tab` choose a ride, `space` pause, `n` next stop or run, `←` `→` speed, `r` real time, `q` quit.
 
+To see a ride without your own traffic, start it with `--demo`. Train-Gap then sends a request through the proxy every second, to a small server on your computer, with a 10-second timeout as an app would have. In a tunnel, the requests wait; in a tunnel longer than 10 seconds, they fail.
+
 **Run a command on a ride.** `run` starts the proxy on a free port, points the command at it, and plays the ride while the command runs:
 
 ```bash

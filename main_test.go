@@ -4,7 +4,10 @@ import (
 	"flag"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/nikokozak/train-gap/internal/proxy"
+	"github.com/nikokozak/train-gap/internal/sim"
 	"github.com/nikokozak/train-gap/rides"
 )
 
@@ -86,4 +89,28 @@ func TestFlagHelpNamesTheArguments(t *testing.T) {
 			t.Errorf("the help has no %q:\n%s", want, help.String())
 		}
 	}
+}
+
+// --demo's requests go through the proxy, one connection each, and download the whole response.
+func TestDemoTrafficGoesThroughTheProxy(t *testing.T) {
+	proxyServer := proxy.NewServer(proxy.LocalHost, 0, func() sim.Condition { return sim.Condition{IsConnected: true} })
+	if err := proxyServer.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer proxyServer.Stop()
+	// The demo keeps sending requests until the test binary exits; with the proxy stopped, they fail.
+	if err := startDemoTraffic(proxyServer.Port()); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, connection := range proxyServer.RecentConnections() {
+			if connection.IsClosed && connection.BytesReceived >= demoBodySize {
+				return
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("no finished demo request in the log: %+v", proxyServer.RecentConnections())
 }
