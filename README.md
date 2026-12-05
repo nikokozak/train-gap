@@ -1,8 +1,8 @@
 # Train-Gap
 
-Train-Gap is a local proxy that replays real NYC subway rides. Each ride was recorded on a phone: the cell service and the delay in every second. While the recorded train is in a tunnel without service, your app's connections stall, as they did on the real train. When the train gets to the next station, they continue.
+Train-Gap is a local proxy that replays real NYC subway rides. Each ride was recorded on a phone: the cell service and the delay in every second. In each second that the phone had no service, your app's connections stall. When service comes back, they continue.
 
-The gaps are long. On the rides recorded so far, the phone could not reach the internet for 42% to 74% of each ride, and the longest gap lasted 2 minutes 7 seconds.
+The gaps are long. On the six rides recorded so far (one phone, on T-Mobile's network), the phone's once-a-second HTTPS check failed for 42% to 74% of each ride. The longest gap lasted 2 minutes 56 seconds.
 
 Use it to see what your app does on a commute: spinners that never end, retries that pile up, timeouts that are too short or too long, offline queues that never flush.
 
@@ -18,18 +18,23 @@ This needs Go 1.25 or later. The result is one binary with the rides built in.
 
 ## Use
 
-**Watch a ride.** Start the terminal view, then send traffic through the proxy:
+**Watch a ride.** Start the terminal view with sample traffic:
 
 ```bash
-train-gap                      # a random ride; proxy on localhost:1080
-curl -x http://localhost:1080 https://example.com
+train-gap --demo --speed 4     # a random ride at 4 times real speed
 ```
 
-The port speaks HTTP (`http://localhost:1080`) and SOCKS5 (`socks5://localhost:1080`). The view shows the train on a strip map, the signal, the delay the proxy adds, and each connection through the proxy, with the time it waited for service.
+With `--demo`, Train-Gap sends a request through the proxy every second, to a small server on your computer, with a timeout of 10 real seconds, as an app would have. In a tunnel, the requests wait; in a tunnel that lasts longer than 10 real seconds, they fail. The view shows the train on a strip map, the signal, the delay the proxy adds, and each connection through the proxy, with the time it waited for service.
 
 Keys: `tab` choose a ride, `space` pause, `n` next stop or run, `←` `→` speed, `r` real time, `q` quit.
 
-To see a ride without your own traffic, start it with `--demo`. Train-Gap then sends a request through the proxy every second, to a small server on your computer, with a 10-second timeout as an app would have. In a tunnel, the requests wait; in a tunnel longer than 10 seconds, they fail.
+To send your own traffic, start `train-gap` (a random ride; proxy on `localhost:1080`), and in another terminal:
+
+```bash
+curl -x http://localhost:1080 https://example.com
+```
+
+The port speaks HTTP (`http://localhost:1080`) and SOCKS5 (`socks5://localhost:1080`).
 
 **Run a command on a ride.** `run` starts the proxy on a free port, points the command at it, and plays the ride while the command runs:
 
@@ -38,7 +43,15 @@ train-gap run --speed 4 -- npm test
 train-gap run --line 3 -- python3 sync.py
 ```
 
-`run` sets `HTTP_PROXY`, `HTTPS_PROXY`, and `ALL_PROXY` (both cases), and `NODE_USE_ENV_PROXY=1` so that Node's `fetch` uses them (Node 22.21+ or 24.5+). This covers curl, Go, Python (`requests`, `urllib`), pip, npm, and git. On stderr, it names the ride first, so that `--ride <name>` can play it again. Then it writes a line for each stop and each change of service, so you can match a failure in your output to the moment it happened. The exit code is the command's exit code.
+`run` sets `HTTP_PROXY`, `HTTPS_PROXY`, and `ALL_PROXY` (both cases), and `NODE_USE_ENV_PROXY=1` so that Node's `fetch` uses them (Node 22.21+ or 24.5+). This covers curl, Go, Python (`requests`, `urllib`), pip, npm, and git. On stderr, it names the ride first, so that `--ride <name>` can play it again. Then it writes a line for each stop and each change of service, so you can match a failure in your output to the moment it happened. The exit code is the command's exit code. If the command made no connection through the proxy, `run` says so: the command did not ride.
+
+In CI, name the ride, so that each run plays the same one:
+
+```bash
+train-gap run --ride 3-hoyt-st-to-nostrand-av-2026-10-00b4 --speed 4 -- npm test
+```
+
+`--speed` makes the gaps shorter too: at 4, a 60-second gap lasts 15 seconds. To test your timeouts against gaps of their real length, use `--speed 1`.
 
 **Choose a ride.** Without flags, Train-Gap picks a random ride. `train-gap rides` lists them.
 
@@ -98,7 +111,7 @@ Simulators and emulators run on your computer, so they need no `--lan`. The iOS 
 
 A ride is a list of station stops and runs between stations, with one measurement for each second: either no service (the phone's HTTPS probe failed: an error, or no data for 4 seconds), or the delay that the proxy adds in each direction (half the round trip that the phone measured). Train-Gap plays the ride there and back, and then again. For the way back, it uses a recorded ride in the other direction between the same stations; if there is none, it plays the ride backward.
 
-Without service, nothing fails and nothing is dropped. Reads, writes, and new connections wait until service comes back, as TCP does in a tunnel. DNS lookups that the proxy does (for HTTP clients, and SOCKS5 clients that send host names) wait too. Your app's own timeouts decide what fails.
+Without service, TCP connections do not fail and lose no data. Reads, writes, and new connections wait until service comes back, as TCP does in a tunnel. DNS lookups that the proxy does (for HTTP clients, and SOCKS5 clients that send host names) wait too. Your app's own timeouts decide what fails.
 
 HTTPS stays encrypted. Train-Gap passes it through (HTTP CONNECT or SOCKS5) and does not read it, so there is no certificate to install.
 
@@ -114,14 +127,16 @@ The rides are in [`rides/`](rides/), one small JSON file each. There are few so 
 
 ## Compared with other tools
 
-- **Toxiproxy** injects faults that you configure, for one upstream at a time. Train-Gap is a forward proxy for all of an app's traffic, and the faults come from a real ride.
-- **Network Link Conditioner** (macOS) and **tc netem** (Linux) shape the whole machine with a fixed profile. Train-Gap changes over time, affects only the traffic that you send to it, and changes no system settings.
-- **Chrome DevTools** throttling applies a fixed profile, or offline, to one browser tab. Train-Gap works for any client, and the conditions change through the ride.
+- **Toxiproxy** injects faults that you configure, for one upstream at a time. Train-Gap is a forward proxy for all the traffic that an app sends through it, and the faults come from a real ride.
+- **Network Link Conditioner** (macOS) and **tc netem** (Linux) apply the settings that you give them, usually to the whole machine. To replay a ride with them, you would write the timeline and change the settings every second yourself. Train-Gap has the recorded rides, affects only the traffic that you send to it, and changes no system settings.
+- **Chrome DevTools** throttling applies a fixed profile, or offline, to one browser tab. Train-Gap works for any client that uses a proxy, and the conditions change through the ride.
 
 ## Limits
 
 - Only lines and stations that someone recorded.
 - Each ride is one trip on one phone and one carrier. Service changes with the carrier, the time of day, and the train.
+- Most rides have no tap at each stop, so the station names come from the train's motion and can be one stop off. The service in each second comes from the phone's checks.
+- After a tunnel, a real network can do more than continue: the carrier can drop idle connections, or the phone can get a new IP address. Train-Gap does not reset connections when service returns.
 - Download speed and UDP loss: only rides recorded with the current recorder have them. Older rides have the delay and service only, so downloads run at your connection's speed (up to the limit above) and UDP has no loss between tunnels. Speeds over 8 Mbit/s are not limited: the probe cannot tell them apart. To test a slow link, use Network Link Conditioner or tc together with Train-Gap.
 - Upload speed is not measured. Each chunk of an upload waits the delay before it is sent, which slows a large upload more than a real link would.
 - UDP goes around Train-Gap unless you relay it with `--udp`, one destination per port. Without the relay, an app that uses UDP (HTTP/3, WebRTC calls, games) has full service in every tunnel. WebRTC chooses its peer addresses itself, so `--udp` cannot relay a call.
