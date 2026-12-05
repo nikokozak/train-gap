@@ -11,10 +11,16 @@ Use it to see what your app does on a commute: spinners that never end, retries 
 ## Install
 
 ```bash
+brew install nikokozak/tap/train-gap
+```
+
+Or download a binary for macOS, Linux, or Windows from [Releases](https://github.com/nikokozak/train-gap/releases), or build it with Go 1.25 or later:
+
+```bash
 go install github.com/nikokozak/train-gap@latest
 ```
 
-This needs Go 1.25 or later. The result is one binary with the rides built in.
+Each way gives one binary with the rides built in. On macOS, a binary that a browser downloaded does not start until you run `xattr -d com.apple.quarantine train-gap`; Homebrew and `go install` do not need this.
 
 ## Use
 
