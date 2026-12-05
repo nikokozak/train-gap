@@ -20,7 +20,7 @@ Or download a binary for macOS, Linux, or Windows from [Releases](https://github
 go install github.com/nikokozak/train-gap@latest
 ```
 
-Each way gives one binary with the rides built in. On macOS, a binary that a browser downloaded does not start until you run `xattr -d com.apple.quarantine train-gap`; Homebrew and `go install` do not need this.
+Each way gives one binary with the rides built in. If you download a binary, check it against the release's `checksums.txt` (`shasum -a 256 -c checksums.txt --ignore-missing`). On macOS, a binary that a browser downloaded does not start until you run `xattr -d com.apple.quarantine train-gap`; Homebrew and `go install` do not need this.
 
 ## Use
 
@@ -97,7 +97,7 @@ Node's built-in `fetch` reads the variables only with `NODE_USE_ENV_PROXY=1` (No
 **A web app.** Open a separate browser profile that uses the proxy. For Chrome:
 
 ```bash
-open -na "Google Chrome" --args --user-data-dir=/tmp/train-gap-chrome \
+open -na "Google Chrome" --args --user-data-dir="$(mktemp -d)" \
   --proxy-server=http://localhost:1080 --proxy-bypass-list="<-loopback>"
 ```
 
@@ -107,7 +107,7 @@ Chrome does not send `localhost` through a proxy unless the bypass list has `<-l
 
 With `--lan`, Train-Gap accepts devices on the same Wi-Fi or Ethernet network, over IPv4. Through it, they can reach anything your computer can, including a VPN, but not your computer's localhost. Use it on a network that you trust. If the macOS firewall is on, allow train-gap to accept incoming connections. Guest networks that keep devices apart block the phone. Train-Gap uses the first Wi-Fi or Ethernet connection that it finds; if your computer is on two networks, or shares its connection with Internet Sharing, the phone can be on the other one, so turn that connection off.
 
-Simulators and emulators run on your computer, so they need no `--lan`. The iOS Simulator uses the Mac's proxy settings: set the web proxy and the secure web proxy to `127.0.0.1:1080` in System Settings → Network → Details → Proxies. This puts the Mac's other apps on the ride too, so turn it off after. Start the Android emulator with `-http-proxy http://127.0.0.1:1080`.
+Simulators and emulators run on your computer, so they need no `--lan`. The iOS Simulator uses the Mac's proxy settings: set the web proxy and the secure web proxy to `127.0.0.1:1080` in System Settings → Network → Details → Proxies. This puts the Mac's other apps on the ride too, so turn it off after. A VPN app can put its own settings in place of these: if `scutil --proxy` does not show `HTTPSProxy : 127.0.0.1`, the Simulator does not ride. Start the Android emulator with `-http-proxy http://127.0.0.1:1080`.
 
 **UDP.** A proxy carries TCP only. For HTTP/3, games, or voice, point the app's server address at a `--udp` port (see "Relay UDP" above).
 

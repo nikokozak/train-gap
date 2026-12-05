@@ -1,7 +1,8 @@
 name: release
 
 # Push a tag such as v0.1.0 to publish a GitHub release with binaries for macOS, Linux, and
-# Windows. The Homebrew formula (nikokozak/homebrew-tap) builds from the tag's source instead.
+# Windows. The Homebrew formula (nikokozak/homebrew-tap) installs these binaries; update its
+# URLs and sha256 values from checksums.txt after each release.
 on:
   push:
     tags: ["v*"]
@@ -13,10 +14,12 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
         with:
-          go-version-file: go.mod
+          # The newest Go release: the binaries carry its standard library and its security fixes.
+          # go.mod's go line is only the oldest Go that can build Train-Gap.
+          go-version: stable
 
       - name: test
         run: go test ./...
