@@ -110,7 +110,7 @@ UDP does not resend, so the relay drops each datagram that meets no service, as 
 
 ## Rides
 
-The rides are in [`rides/`](rides/), one small JSON file each. There are few so far: the 3 (Hoyt St and Nostrand Av, both ways), the A (Hoyt-Schermerhorn Sts to 42 St), and the F (York St to 42 St). More come as they are recorded. They are recorded with [Train-Gap Recorder](https://github.com/nikokozak/train-gap-recorder), an iPhone app; [docs/recordings.md](docs/recordings.md) explains how a recording becomes a ride. A ride file keeps the line, the stations, the month, the carrier, and the measurements. It leaves out the day and time, your device, and your location.
+The rides are in [`rides/`](rides/), one small JSON file each. There are few so far: the 3 (Hoyt St and Nostrand Av, both ways), the 4 (Franklin Av to 14 St-Union Sq), the A (Hoyt-Schermerhorn Sts to 42 St), and the F (York St to 42 St, and 34 St to Carroll St). The two rides from November 2026, on the 4 and the F to Carroll St, also measured the download speed and UDP loss. More come as they are recorded. They are recorded with [Train-Gap Recorder](https://github.com/nikokozak/train-gap-recorder), an iPhone app; [docs/recordings.md](docs/recordings.md) explains how a recording becomes a ride. A ride file keeps the line, the stations, the month, the carrier, and the measurements. It leaves out the day and time, your device, and your location.
 
 ## Compared with other tools
 
