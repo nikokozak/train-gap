@@ -49,7 +49,7 @@ train-gap run --speed 4 -- npm test
 train-gap run --line 3 -- python3 sync.py
 ```
 
-`run` sets `HTTP_PROXY`, `HTTPS_PROXY`, and `ALL_PROXY` (both cases), and `NODE_USE_ENV_PROXY=1` so that Node's `fetch` uses them (Node 22.21+ or 24.5+). This covers curl, Go, Python (`requests`, `urllib`), pip, npm, and git. On stderr, it names the ride first, so that `--ride <name>` can play it again. Then it writes a line for each stop and each change of service, so you can match a failure in your output to the moment it happened. The exit code is the command's exit code. If the command made no connection through the proxy, `run` says so: the command did not ride.
+`run` sets `HTTP_PROXY`, `HTTPS_PROXY`, and `ALL_PROXY` (both cases), and `NODE_USE_ENV_PROXY=1` so that Node's `fetch` uses them (Node 22.21+ or 24.5+). This covers curl, Go, Python (`requests`, `httpx`, `urllib`; `aiohttp` only with `trust_env=True`), Ruby, Node, Bun, Deno, pip, npm, and git. On stderr, it names the ride first, so that `--ride <name>` can play it again. Then it writes a line for each stop and each change of service, so you can match a failure in your output to the moment it happened. The exit code is the command's exit code. If the command made no connection through the proxy, `run` says so: the command did not ride.
 
 In CI, name the ride, so that each run plays the same one:
 
@@ -89,7 +89,7 @@ Train-Gap is a proxy on `localhost:1080`, for HTTP and SOCKS5 on the same port. 
 
 ```bash
 train-gap run -- <your command or test suite>
-HTTPS_PROXY=http://localhost:1080 HTTP_PROXY=http://localhost:1080 <your client>
+NODE_USE_ENV_PROXY=1 HTTPS_PROXY=http://localhost:1080 HTTP_PROXY=http://localhost:1080 <your client>
 ```
 
 Node's built-in `fetch` reads the variables only with `NODE_USE_ENV_PROXY=1` (Node 22.21+ or 24.5+). If a client ignores the variables, give it the proxy URL in its proxy option. Almost every HTTP client has one. Use `http://localhost:1080`, or `socks5://localhost:1080` for a client that only speaks SOCKS.
@@ -111,11 +111,11 @@ Simulators and emulators run on your computer, so they need no `--lan`. The iOS 
 
 **UDP.** A proxy carries TCP only. For HTTP/3, games, or voice, point the app's server address at a `--udp` port (see "Relay UDP" above).
 
-**Check it.** The terminal view lists each connection through the proxy. If a request of your app is not in the list, it does not ride. Usual causes: the client never proxies `localhost` (Go's HTTP client, and Chrome without `<-loopback>`), or the host is in `NO_PROXY`.
+**Check it.** The terminal view lists each connection through the proxy. If a request of your app is not in the list, it does not ride. The list shows connections, not requests: HTTPS is encrypted, and a client that keeps its connections open, as Node does, sends many requests on one. Usual causes: the client never proxies `localhost` (Go's and Ruby's HTTP clients, and Chrome without `<-loopback>`), or the host is in `NO_PROXY`. For Go and Ruby, give the client the proxy in code (in Go, `Transport.Proxy = http.ProxyURL(proxyURL)`): then `localhost` rides too.
 
 ## How it works
 
-A ride is a list of station stops and runs between stations, with one measurement for each second: either no service (the phone's HTTPS probe failed: an error, or no data for 4 seconds), or the delay that the proxy adds in each direction (half the round trip that the phone measured). Train-Gap plays the ride there and back, and then again. For the way back, it uses a recorded ride in the other direction between the same stations; if there is none, it plays the ride backward.
+A ride is a list of station stops and runs between stations, with one measurement for each second: either no service (the phone's HTTPS probe failed: an error, or no data for 4 seconds), or the delay that the proxy adds in each direction (half the round trip that the phone measured). From 500 ms of delay, the view and `run` call the signal weak. Train-Gap plays the ride there and back, and then again. For the way back, it uses a recorded ride in the other direction between the same stations; if there is none, it plays the ride backward.
 
 Without service, TCP connections do not fail and lose no data. Reads, writes, and new connections wait until service comes back, as TCP does in a tunnel. DNS lookups that the proxy does (for HTTP clients, and SOCKS5 clients that send host names) wait too. Your app's own timeouts decide what fails.
 
@@ -144,9 +144,10 @@ The rides are in [`rides/`](rides/), one small JSON file each. There are few so 
 - Most rides have no tap at each stop, so the station names come from the train's motion and can be one stop off. The service in each second comes from the phone's checks.
 - After a tunnel, a real network can do more than continue: the carrier can drop idle connections, or the phone can get a new IP address. Train-Gap does not reset connections when service returns.
 - Download speed and UDP loss: only rides recorded with the current recorder have them. Older rides have the delay and service only, so downloads run at your connection's speed (up to the limit above) and UDP has no loss between tunnels. Speeds over 8 Mbit/s are not limited: the probe cannot tell them apart. To test a slow link, use Network Link Conditioner or tc together with Train-Gap.
+- Your app reaches the proxy at once, so a new connection in a tunnel does not fail to connect; it waits for the proxy's answer. curl still reports a connect timeout, but Python `requests` raises `ReadTimeout`, not `ConnectTimeout`. Retry rules that treat the two differently (urllib3 retries a failed connect for any method, a failed read not for POST) act differently than on a train.
 - Upload speed is not measured. Each chunk of an upload waits the delay before it is sent, which slows a large upload more than a real link would.
 - UDP goes around Train-Gap unless you relay it with `--udp`, one destination per port. Without the relay, an app that uses UDP (HTTP/3, WebRTC calls, games) has full service in every tunnel. WebRTC chooses its peer addresses itself, so `--udp` cannot relay a call.
-- Only clients that use a proxy. Go's HTTP client never proxies `localhost`, and most clients skip hosts in `NO_PROXY`.
+- Only clients that use a proxy. Go's and Ruby's HTTP clients do not proxy `localhost` unless the proxy is set in code, and most clients skip hosts in `NO_PROXY`.
 
 ## License
 
