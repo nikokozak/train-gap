@@ -125,7 +125,8 @@ func (s *Server) Start() error {
 			// A proxy request names its destination in the URL, so there is nothing to rewrite.
 			Rewrite: func(*httputil.ProxyRequest) {},
 			// Proxy is nil: the forwarder must not send requests back through a proxy from the environment.
-			Transport: &http.Transport{DialContext: s.shapedDial},
+			// Idle connections close as with http.DefaultTransport; each one holds a read-ahead buffer.
+			Transport: &http.Transport{DialContext: s.shapedDial, IdleConnTimeout: 90 * time.Second},
 			ErrorLog:  log.New(io.Discard, "", 0),
 		}
 	}
@@ -722,6 +723,28 @@ type peekedConn struct {
 
 func (conn *peekedConn) Read(b []byte) (int, error) {
 	return conn.reader.Read(b)
+}
+
+// CloseWrite passes the end of the destination's stream on to the client. go-socks5 calls it when
+// the destination closes; without it, a client that reads until the end (a body without
+// Content-Length) waits for its own timeout.
+func (conn *peekedConn) CloseWrite() error {
+	return closeWrite(conn.Conn)
+}
+
+// CloseWrite passes the end of the client's stream on to the destination, after the data that
+// Write already sent.
+func (c *shapedConn) CloseWrite() error {
+	return closeWrite(c.Conn)
+}
+
+// closeWrite ends the sending side of conn, if it can (a TCP connection can).
+func closeWrite(conn net.Conn) error {
+	halfCloser, ok := conn.(interface{ CloseWrite() error })
+	if !ok {
+		return nil // The connection cannot half-close; it ends when both sides close.
+	}
+	return halfCloser.CloseWrite()
 }
 
 // connectionQueue is a net.Listener for connections that are already accepted. The HTTP server

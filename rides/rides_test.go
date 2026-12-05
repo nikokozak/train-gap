@@ -48,6 +48,7 @@ func TestEncodeParse(t *testing.T) {
 	for name, file := range map[string]string{
 		"a phase that is both a stop and a run": `{"line_id":"X","phases":[{"station":"A","from":"A","to":"B","delay_ms":[1]}]}`,
 		"a download speed per second missing":   `{"line_id":"X","phases":[{"station":"A","delay_ms":[1,2],"download_kbps":[800]}]}`,
+		"a delay below no service (-1)":         `{"line_id":"X","phases":[{"station":"A","delay_ms":[-2]}]}`,
 		"a negative download speed":             `{"line_id":"X","phases":[{"station":"A","delay_ms":[1],"download_kbps":[-5]}]}`,
 		"a loss over 100 percent":               `{"line_id":"X","phases":[{"station":"A","delay_ms":[1],"udp_loss_percent":[101]}]}`,
 	} {

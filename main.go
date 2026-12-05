@@ -5,18 +5,22 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"maps"
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 	"time"
 
@@ -266,10 +270,7 @@ func runTerminalUI() {
 	}
 	defer proxyServer.Stop()
 	if *isDemo {
-		if err := startDemoTraffic(proxyServer.Port()); err != nil {
-			fmt.Fprintln(os.Stderr, "Error:", err)
-			os.Exit(1)
-		}
+		startDemoTraffic(proxyServer.Port())
 	}
 
 	// The ride list offers every shipped ride, and the chosen one if it came from a file.
@@ -296,38 +297,35 @@ const demoTimeout = 10 * time.Second
 // ride limits the download speed.
 const demoBodySize = 100 * 1024
 
-// startDemoTraffic starts a small HTTP server on 127.0.0.1 and sends it a request through the
+// startDemoTraffic starts a small HTTPS server on 127.0.0.1 and sends it a request through the
 // proxy every demoInterval, so that the connection log shows the ride without the user's own app.
 // The server is on this computer, so the demo works offline and every delay comes from the ride.
 // Both run until the program exits.
-func startDemoTraffic(proxyPort int) error {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return fmt.Errorf("starting the demo server: %w", err)
-	}
+//
+// HTTPS goes through the proxy as a CONNECT tunnel, as most apps' traffic does. The proxy dials
+// for a CONNECT with the request's context, so a request that times out while it waits for
+// service shows as failed. A SOCKS5 or plain HTTP dial goes on after the client has left.
+func startDemoTraffic(proxyPort int) {
 	body := make([]byte, demoBodySize)
-	go func() {
-		// Serve returns only when the listener closes, and nothing closes it before the program exits.
-		_ = http.Serve(listener, http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
-			_, _ = writer.Write(body) // A failed write means the client timed out; the log shows it.
-		}))
-	}()
-
-	// SOCKS5 and no keep-alive: each request opens its own connection through the proxy, so each
-	// request is one row in the connection log. (Plain HTTP through the proxy reuses connections.)
-	proxyURL := &url.URL{Scheme: "socks5", Host: fmt.Sprintf("127.0.0.1:%d", proxyPort)}
-	client := &http.Client{
-		Timeout:   demoTimeout,
-		Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL), DisableKeepAlives: true},
-	}
-	demoURL := "http://" + listener.Addr().String() + "/"
+	// ponytail: httptest gives a TLS server on 127.0.0.1 and a client that trusts it. It runs until
+	// the program exits. It panics if it cannot listen on 127.0.0.1, where the proxy already listens.
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		_, _ = writer.Write(body) // A failed write means the client timed out; the log shows it.
+	}))
+	// A request that times out ends its TLS handshake early, and the server would log that over the
+	// terminal view.
+	server.Config.ErrorLog = log.New(io.Discard, "", 0)
+	server.StartTLS()
+	transport := server.Client().Transport.(*http.Transport).Clone()
+	transport.Proxy = http.ProxyURL(&url.URL{Scheme: "http", Host: fmt.Sprintf("127.0.0.1:%d", proxyPort)})
+	transport.DisableKeepAlives = true // Each request opens its own tunnel: one row in the log.
+	client := &http.Client{Timeout: demoTimeout, Transport: transport}
 	go func() {
 		for {
-			go fetchDemoPage(client, demoURL)
+			go fetchDemoPage(client, server.URL)
 			time.Sleep(demoInterval)
 		}
 	}()
-	return nil
 }
 
 // fetchDemoPage downloads one demo response. Errors are not reported: the connection log shows
@@ -335,6 +333,9 @@ func startDemoTraffic(proxyPort int) error {
 func fetchDemoPage(client *http.Client, address string) {
 	response, err := client.Get(address)
 	if err != nil {
+		// Go keeps dialing for a request that timed out, for a later request to use. This cancels
+		// that dial, so the client leaves and the log shows the request failed at its timeout.
+		client.CloseIdleConnections()
 		return
 	}
 	defer response.Body.Close()
@@ -394,7 +395,28 @@ func runCommand(arguments []string) int {
 	}
 	stopLogging := make(chan struct{})
 	go logRide(ride, os.Stderr, stopLogging)
-	err = child.Run()
+	// Ctrl-C reaches the command from the terminal, so train-gap only waits for the command to end.
+	// SIGTERM (a cancelled CI job) reaches train-gap only, so pass it on. Do not pass on SIGINT: a
+	// second one makes some test runners quit at once.
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	err = child.Start()
+	if err == nil {
+		go func() {
+			for received := range signals {
+				if received == syscall.SIGTERM {
+					_ = child.Process.Signal(received) // Fails only after the command ended; Wait returns then.
+				}
+			}
+		}()
+		err = child.Wait()
+		// A command that never used the proxy passes without riding. Say so, or a green test misleads.
+		if proxyServer.GetStats().Connections == 0 {
+			fmt.Fprintln(os.Stderr, "train-gap: the command made no connection through the proxy, so it did not ride. Does it read HTTPS_PROXY? Hosts in NO_PROXY, and localhost for Go clients, skip the proxy.")
+		}
+	}
+	signal.Stop(signals)
+	close(signals)
 	close(stopLogging)
 
 	var exitError *exec.ExitError
@@ -402,6 +424,10 @@ func runCommand(arguments []string) int {
 	case err == nil:
 		return 0
 	case errors.As(err, &exitError):
+		// ExitCode is -1 for a command that a signal ended. Report 128 + the signal, as a shell does.
+		if status, ok := exitError.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+			return 128 + int(status.Signal())
+		}
 		return exitError.ExitCode()
 	default:
 		fmt.Fprintln(os.Stderr, "train-gap:", err)

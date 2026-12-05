@@ -1,6 +1,7 @@
 package sim
 
 import (
+	"math"
 	"sync"
 	"time"
 
@@ -106,6 +107,9 @@ func (ride *Ride) SetSpeed(speed float64) {
 	ride.mu.Lock()
 	defer ride.mu.Unlock()
 	ride.reanchorLocked()
+	if math.IsNaN(speed) {
+		speed = 1 // Real time. --speed accepts "NaN", which min and max would pass through.
+	}
 	ride.speed = min(max(speed, minimumSpeed), maximumSpeed)
 }
 

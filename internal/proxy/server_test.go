@@ -48,7 +48,10 @@ func startEchoServer(t *testing.T) *net.TCPAddr {
 			if err != nil {
 				return
 			}
-			go func() { _, _ = io.Copy(conn, conn) }()
+			go func() {
+				_, _ = io.Copy(conn, conn)
+				_ = conn.Close() // After the client's end of stream: the client sees ours.
+			}()
 		}
 	}()
 	return listener.Addr().(*net.TCPAddr)
@@ -137,6 +140,27 @@ func TestBlackoutStallsWithoutLosingData(t *testing.T) {
 	if len(connections) != 1 || !connections[0].IsConnected || connections[0].IsWaiting ||
 		connections[0].Stalled < 250*time.Millisecond || connections[0].BytesReceived != 5 {
 		t.Fatalf("request log = %+v; want one connection that stalled and then received 5 bytes", connections)
+	}
+}
+
+// The end of a stream passes through SOCKS5 both ways: the client's half-close reaches the
+// destination, and the destination's close reaches the client. A client that reads until the
+// connection closes (a body without Content-Length) would otherwise wait for its own timeout.
+func TestEndOfStreamReachesBothSides(t *testing.T) {
+	currentCondition, _ := switchableCondition()
+	server := startProxy(t, currentCondition)
+	conn := dialThroughProxy(t, server.Port(), startEchoServer(t))
+
+	if _, err := conn.Write([]byte("hello")); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.(*net.TCPConn).CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	reply, err := io.ReadAll(conn)
+	if err != nil || string(reply) != "hello" {
+		t.Fatalf("got %q, error %v; want %q, then the end of the stream", reply, err, "hello")
 	}
 }
 
@@ -346,8 +370,7 @@ func startSendingServer(t *testing.T, size int) *net.TCPAddr {
 }
 
 // downloadThroughProxy reads size bytes from a sending server through the proxy, and returns how
-// long it took and how many bytes arrived. It reads an exact size: the end of the stream does not
-// reach a SOCKS5 client.
+// long it took and how many bytes arrived.
 func downloadThroughProxy(t *testing.T, server *Server, destination *net.TCPAddr, size int64) (time.Duration, int64) {
 	t.Helper()
 	conn := dialThroughProxy(t, server.Port(), destination)

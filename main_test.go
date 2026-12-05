@@ -2,6 +2,7 @@ package main
 
 import (
 	"flag"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -99,9 +100,7 @@ func TestDemoTrafficGoesThroughTheProxy(t *testing.T) {
 	}
 	defer proxyServer.Stop()
 	// The demo keeps sending requests until the test binary exits; with the proxy stopped, they fail.
-	if err := startDemoTraffic(proxyServer.Port()); err != nil {
-		t.Fatal(err)
-	}
+	startDemoTraffic(proxyServer.Port())
 
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
@@ -113,4 +112,14 @@ func TestDemoTrafficGoesThroughTheProxy(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("no finished demo request in the log: %+v", proxyServer.RecentConnections())
+}
+
+// A command that a signal ends gives 128 + the signal, as in a shell. ExitCode alone gives -1.
+func TestRunReportsASignalAsAShellDoes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs sh and Unix signals")
+	}
+	if code := runCommand([]string{"--", "sh", "-c", "kill -TERM $$"}); code != 143 {
+		t.Fatalf("exit code %d; want 143 (128 + SIGTERM)", code)
+	}
 }

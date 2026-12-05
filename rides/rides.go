@@ -161,6 +161,9 @@ func Parse(name string, data []byte) (Ride, error) {
 		if phase.isStop() == isRun || len(phase.DelayMS) == 0 {
 			return Ride{}, fmt.Errorf("phase %d: want a station or a from and to, and at least one second", index)
 		}
+		if err := checkPerSecond(phase.DelayMS, len(phase.DelayMS), NoService, math.MaxInt32); err != nil {
+			return Ride{}, fmt.Errorf("phase %d: delay_ms: %w", index, err)
+		}
 		if err := checkPerSecond(phase.DownloadKbps, len(phase.DelayMS), 0, math.MaxInt32); err != nil {
 			return Ride{}, fmt.Errorf("phase %d: download_kbps: %w", index, err)
 		}
